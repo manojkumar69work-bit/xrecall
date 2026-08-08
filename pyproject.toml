@@ -38,7 +38,7 @@ distill = [
 dev = ["pytest", "ruff"]
 
 [project.urls]
-Homepage = "https://github.com/OWNER/xrecall"
+Homepage = "https://github.com/manojkumar69work-bit/xrecall"
 
 [tool.hatch.build.targets.wheel]
 packages = ["xrecall_bench"]

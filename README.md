@@ -117,7 +117,7 @@ print(leaderboard.to_markdown(leaderboard.score(my_retriever, corpus, qs, k=20))
 Development:
 
 ```bash
-git clone https://github.com/OWNER/xrecall && cd xrecall
+git clone https://github.com/manojkumar69work-bit/xrecall && cd xrecall
 make install && make test
 make corpus && make baseline && make train-embed && make distill-rerank && make eval
 ```
