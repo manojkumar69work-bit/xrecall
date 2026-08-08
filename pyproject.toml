@@ -1,0 +1,50 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "xrecall-bench"
+version = "0.1.0"
+description = "X-Recall: a retrieval benchmark over a synthetic production-operations corpus with provenance-derived gold labels"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Manoj Ethini" }]
+keywords = ["retrieval", "rag", "benchmark", "information-retrieval", "embeddings", "reranking"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+# The benchmark must stay dependency-light — it is the released artifact, and it must
+# import without torch so anyone can score their own retriever against it.
+dependencies = []
+
+[project.optional-dependencies]
+# Everything needed to index, train and evaluate. Not required to `import xrecall_bench`.
+retrieval = [
+  "sentence-transformers",
+  "rank_bm25",
+  "hnswlib",
+  "numpy",
+  "pandas",
+]
+# Teacher judgments for the distilled reranker (Part 6).
+distill = [
+  "anthropic>=0.40",
+  "openai>=1.0",
+]
+dev = ["pytest", "ruff"]
+
+[project.urls]
+Homepage = "https://github.com/OWNER/xrecall"
+
+[tool.hatch.build.targets.wheel]
+packages = ["xrecall_bench"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100

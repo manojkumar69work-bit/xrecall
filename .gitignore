@@ -1,0 +1,34 @@
+# Secrets — nothing below this line ever enters history.
+.env
+.env.*
+*.key
+credentials.json
+
+# Corpus and questions are generated from a seed — regenerable, and large.
+# The corpus hash in results/ is what proves which corpus a number came from.
+data/corpus/*
+!data/corpus/.gitkeep
+data/*.jsonl
+
+# Indexes and model artifacts
+indexes/
+checkpoints/
+*.faiss
+*.bin
+*.safetensors
+
+# Results: commit the CSV/JSON, not the raw logs
+results/raw/
+wandb/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store

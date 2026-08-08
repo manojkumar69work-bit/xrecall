@@ -1,0 +1,51 @@
+.PHONY: install test corpus chunking baseline mine train-embed judgments distill-rerank eval bench bridge clean
+
+install:
+	pip install -e ".[retrieval,distill,dev]"
+
+test:
+	pytest -q
+
+# Part 2 — generate the corpus + fact table, write results/corpus_hash.json
+corpus:
+	python -m scripts.build_corpus
+
+# Part 2 — {256,512,1024} x {0,15%} + structure-aware. Run once, freeze the winner.
+chunking:
+	python -m scripts.build_corpus --chunking-sweep
+
+# Part 5 — BM25, off-the-shelf dense, hybrid RRF. Freeze before training anything.
+baseline:
+	python -m eval.run_eval --configs bm25,dense_base,hybrid_rrf --split dev
+
+# Part 5 — hard negatives from the BASELINE hybrid, fact-level false-negative filter
+mine:
+	python -m scripts.mine_negatives
+
+# Part 5 — contrastive fine-tune; watch dev nDCG per epoch, not loss
+train-embed:
+	python -m scripts.train_embed
+
+# Part 6 — teacher listwise judgments (runs the gold-agreement check on 100 queries first)
+judgments:
+	python -m scripts.collect_judgments
+
+# Part 6 — cross-encoder distilled from those judgments
+distill-rerank:
+	python -m scripts.train_reranker
+
+# Parts 3/7 — the cumulative ablation, per family, on the frozen test cohort
+eval:
+	python -m eval.run_eval --split test --ablation
+
+# Part 9 — HNSW sweep (M x efConstruction x efSearch) + the compression funnel
+bench:
+	python -m scripts.bench_index
+
+# Part 10 — X-World bridge, including the format-only and content-only controls
+bridge:
+	python -m scripts.bridge_xworld
+
+clean:
+	find . -name __pycache__ -type d -exec rm -rf {} +
+	rm -rf .pytest_cache
