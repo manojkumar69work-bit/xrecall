@@ -6,7 +6,13 @@ the ablation table in Part 7 compares harnesses, not retrievers, and every row o
 uninterpretable. Every config below is the same class with different components enabled.
 """
 
+from __future__ import annotations
+
+import hashlib
+import json
+import re
 from dataclasses import dataclass
+from pathlib import Path
 
 CONFIGS = (
     "bm25",
@@ -25,6 +31,74 @@ CONFIGS = (
 # default" is an acceptable answer only if you know what it traded away.
 RRF_K = 60
 
+# Every component retrieves to this depth before fusion, and every config truncates to the
+# caller's k only at the very end. One number, applied identically, for the same reason the whole
+# file exists: if BM25 fed 100 candidates into the fusion and dense fed 1000, the RRF row would
+# be reporting a difference in candidate depth as a difference in retrieval.
+#
+# It must exceed the largest k any caller asks for (20 for recall@20, 100 for reranking in Part 6)
+# by enough that fusion has something to reorder, and it must not be so deep that the reranker's
+# cost is set by a number nobody chose. 200 is that compromise, and it is frozen here rather than
+# passed in so no config can quietly get a deeper funnel than another.
+CANDIDATE_DEPTH = 200
+
+# The off-the-shelf dense baseline. Pitfall 15: this is the SAME checkpoint the Part 5 fine-tune
+# starts from, so `dense_base` -> `dense_ft` is a measurement of the fine-tuning and not of a
+# model swap. Changing it invalidates both rows, and `_assert_no_truncation` has to re-run because
+# the sequence limit moves with the checkpoint.
+#
+# bge-small-en-v1.5 and not all-MiniLM-L6-v2, for one reason: MiniLM caps at 256 tokens, and the
+# Part 2 chunking grid asks for 256/512/1024. Two thirds of the sweep would have been unencodable,
+# so "chunk size dominates retrieval more than model choice" would have been a claim about a grid
+# the encoder never allowed. bge-small is the same size class (384 dims, 33M params) with a 512
+# limit, which makes the 256 and 512 rows real; 1024 is out of reach for any small encoder and the
+# chunking table says so rather than omitting the row.
+BASE_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
+
+# bge asks for an instruction prefix on the QUERY side only — passages are embedded bare. Skipping
+# it costs a few points of nDCG, and applying it to passages too costs more; either mistake would
+# land inside the `dense_base` row and be read as the model being weak on this corpus. Keyed by
+# checkpoint family so a model swap cannot silently keep the wrong prefix.
+QUERY_PREFIXES = {
+    "bge": "Represent this sentence for searching relevant passages: ",
+}
+
+
+def query_prefix(model_name: str) -> str:
+    """The instruction prefix this checkpoint expects on queries, or "" if it expects none."""
+    name = model_name.lower()
+    for family, prefix in QUERY_PREFIXES.items():
+        if family in name:
+            return prefix
+    return ""
+
+# Identifiers are the retrieval targets here — `checkout-api`, `ALT-701`, `kv/db/primary`,
+# `highlatencyp99{service="catalog-api"}`. A tokenizer that split on every hyphen would turn
+# `checkout-api` and `checkout-cache` into overlapping bags and destroy exactly the distinction
+# the near-duplicate family is built to test, so hyphenated compounds survive whole. Their parts
+# are emitted too: a question asking about "the checkout team" has to be able to match
+# `checkout-api` on something.
+_WORD = re.compile(r"[a-z0-9_.]+(?:-[a-z0-9_.]+)*")
+
+
+def tokenize(text: str) -> list[str]:
+    """The ONE lexical tokenizer: BM25 indexing, BM25 querying, and any lexical diagnostic.
+
+    Not the embedding tokenizer — that belongs to the checkpoint and is only ever used to check
+    for truncation. Keeping the lexical one here means a chunking or corpus change can never
+    tokenize the index and the query differently.
+    """
+    out: list[str] = []
+    for match in _WORD.findall(text.lower()):
+        out.append(match)
+        if "-" in match:
+            out.extend(part for part in match.split("-") if part)
+    return out
+
+
+class TruncationError(AssertionError):
+    """Raised when a chunk would be silently truncated by the encoder. See pitfall 4."""
+
 
 @dataclass
 class IndexConfig:
@@ -34,6 +108,42 @@ class IndexConfig:
     use_dense: bool = True
     use_graph: bool = False
     rrf_k: int = RRF_K
+    # Where dense vectors are cached. Keyed by checkpoint + corpus hash + chunking hash, so a
+    # corpus regeneration or a chunk-size change can never be scored against stale vectors.
+    cache_dir: str = "indexes"
+
+    def components(self) -> tuple[str, ...]:
+        return tuple(
+            name
+            for name, on in (
+                ("bm25", self.use_bm25),
+                ("dense", self.use_dense),
+                ("graph", self.use_graph),
+            )
+            if on
+        )
+
+
+def config_for(name: str, chunking: dict, *, embed_model: str | None = None) -> IndexConfig:
+    """The named configs of the ablation, in one place, so `--configs bm25,dense_base,hybrid_rrf`
+    on the command line and the `--ablation` sequence cannot drift apart.
+    """
+    if name not in CONFIGS:
+        raise ValueError(f"unknown config {name!r}; known: {', '.join(CONFIGS)}")
+    model = embed_model or BASE_EMBED_MODEL
+    if name == "bm25":
+        return IndexConfig(chunking, embed_model=None, use_bm25=True, use_dense=False)
+    if name == "dense_base":
+        return IndexConfig(chunking, embed_model=model, use_bm25=False, use_dense=True)
+    if name == "hybrid_rrf":
+        return IndexConfig(chunking, embed_model=model, use_bm25=True, use_dense=True)
+    raise NotImplementedError(
+        f"config {name!r} is a later part of the ablation and its component does not exist yet: "
+        "dense_ft/hybrid_rrf_ft need the Part 5 fine-tune, plus_rerank needs the Part 6 "
+        "cross-encoder, plus_graph needs graph.traversal_augmented, plus_decompose needs "
+        "retrieval/decompose.py. Returning a silently-degraded config here would put a row in the "
+        "ablation table that claims a component ran when it did not."
+    )
 
 
 class Index:
@@ -42,10 +152,47 @@ class Index:
     def __init__(self, corpus, config: IndexConfig):
         self.corpus = corpus
         self.config = config
-        self._assert_no_truncation()
-        raise NotImplementedError
+        if not config.components():
+            raise ValueError("an Index with no components enabled retrieves nothing")
+        if config.use_graph:
+            raise NotImplementedError(
+                "use_graph needs graph.traversal_augmented (Part 7). It is deliberately routed "
+                "through this class rather than around it — see that function's docstring."
+            )
+        # The corpus chunks itself at load time, so a config claiming a different chunking than the
+        # passages were actually built with would mislabel every row it produces.
+        if _chunking_key(config.chunking) != _chunking_key(corpus.chunking):
+            raise ValueError(
+                f"config chunking {config.chunking} != corpus chunking {corpus.chunking}; "
+                "the passages were built by the corpus, not by this index"
+            )
 
-    def _assert_no_truncation(self) -> None:
+        self.passage_ids: list[str] = sorted(corpus.passages)
+        self.texts: list[str] = [corpus.passages[pid].text for pid in self.passage_ids]
+
+        self._bm25 = _BM25Component(self.texts) if config.use_bm25 else None
+        self._dense = None
+        if config.use_dense:
+            self._dense = _DenseComponent(
+                self.texts,
+                model_name=config.embed_model or BASE_EMBED_MODEL,
+                cache_key=self._cache_key(),
+                cache_dir=Path(config.cache_dir),
+                # Checked BEFORE the corpus is encoded, not after: encoding first would spend the
+                # embedding pass and write a vector cache that the check is about to reject, and a
+                # cached-then-rejected run is one `git stash` away from being scored anyway.
+                precheck=self._assert_no_truncation,
+            )
+
+    # ── integrity checks ──────────────────────────────────────────────────────────────
+    def _cache_key(self) -> str:
+        h = hashlib.sha256()
+        h.update((self.config.embed_model or "").encode())
+        h.update(self.corpus.hash().encode())
+        h.update(self.corpus.chunking_hash().encode())
+        return h.hexdigest()[:16]
+
+    def _assert_no_truncation(self, dense=None) -> None:
         """No tokenized chunk may exceed the embedding model's max_seq_length.
 
         Pitfall 4, and it is silent: small sentence-transformer models routinely cap at 256 or
@@ -53,16 +200,188 @@ class Index:
         passage — no error, no warning — and facts at the end of a runbook become unretrievable
         while the loss curve looks perfect.
 
-        Re-assert on any base-model change; the limit moves.
+        Re-assert on any base-model change; the limit moves. This is not theoretical: it caught 57
+        truncated passages the first time it ran, because the chunker's chars-per-token estimate was
+        the English-prose 4 and this corpus tokenizes at 2.81.
         """
-        raise NotImplementedError
+        dense = dense or self._dense
+        limit, lengths = dense.token_lengths(self.texts)
+        over = [
+            (pid, n) for pid, n in zip(self.passage_ids, lengths) if n > limit
+        ]
+        if over:
+            over.sort(key=lambda row: -row[1])
+            worst = ", ".join(f"{pid} ({n} tokens)" for pid, n in over[:5])
+            raise TruncationError(
+                f"{len(over)} of {len(self.texts)} passages exceed max_seq_length={limit} for "
+                f"{dense.model_name}: {worst}. Every one loses its tail silently. Either reduce "
+                "corpus.CHARS_PER_TOKEN / the chunk size, or move to a longer-context encoder — do "
+                "not proceed and report the numbers."
+            )
+        dense.audit = {
+            "max_seq_length": limit,
+            "max_passage_tokens": max(lengths) if lengths else 0,
+            "passages_checked": len(lengths),
+        }
 
+    # ── search ────────────────────────────────────────────────────────────────────────
     def search(self, query: str, k: int) -> list[str]:
         """Retrieve through whichever components this config enables, fused by RRF."""
-        raise NotImplementedError
+        return [pid for pid, _ in self.search_scored(query, k)]
+
+    def search_scored(self, query: str, k: int) -> list[tuple[str, float]]:
+        """Same path as `search`, keeping the fused score. Part 6's reranker and the abstention
+        threshold both need a score, and they must not get it from a second code path.
+        """
+        per_component = self._component_rankings(query)
+        if len(per_component) == 1:
+            return per_component[0][:k]
+        fused = rrf([[pid for pid, _ in ranking] for ranking in per_component], k=self.config.rrf_k)
+        return fused[:k]
+
+    def _component_rankings(self, query: str) -> list[list[tuple[str, float]]]:
+        rankings: list[list[tuple[str, float]]] = []
+        if self._bm25 is not None:
+            rankings.append(self._to_ids(self._bm25.top(query, CANDIDATE_DEPTH)))
+        if self._dense is not None:
+            rankings.append(self._to_ids(self._dense.top(query, CANDIDATE_DEPTH)))
+        return rankings
+
+    def _to_ids(self, scored: list[tuple[int, float]]) -> list[tuple[str, float]]:
+        return [(self.passage_ids[i], score) for i, score in scored]
+
+    def describe(self) -> dict:
+        """What a results row has to record about the retriever that produced it."""
+        return {
+            "components": list(self.config.components()),
+            "embed_model": self.config.embed_model,
+            "rrf_k": self.config.rrf_k if len(self.config.components()) > 1 else None,
+            "candidate_depth": CANDIDATE_DEPTH,
+            "passages": len(self.passage_ids),
+            "chunking": dict(self.config.chunking),
+            "query_prefix": bool(self._dense and self._dense.query_prefix),
+            **(self._dense.audit if self._dense else {}),
+        }
 
 
-def rrf(rankings: list[list[str]], k: int = RRF_K) -> list[str]:
+# --------------------------------------------------------------------------------------
+# Components. Each returns (row_index, score) pairs, deepest-first, and nothing else.
+# --------------------------------------------------------------------------------------
+
+class _BM25Component:
+    """Okapi BM25 over `tokenize`. k1/b left at rank_bm25's defaults (1.5 / 0.75) — reported
+    rather than tuned, because a lexical baseline tuned on this corpus stops being a baseline.
+    """
+
+    def __init__(self, texts: list[str]):
+        from rank_bm25 import BM25Okapi
+
+        self.k1 = 1.5
+        self.b = 0.75
+        self._bm25 = BM25Okapi([tokenize(t) for t in texts], k1=self.k1, b=self.b)
+
+    def top(self, query: str, depth: int) -> list[tuple[int, float]]:
+        scores = self._bm25.get_scores(tokenize(query))
+        return _top_indices(scores, depth)
+
+
+class _DenseComponent:
+    """Off-the-shelf bi-encoder, cosine similarity over L2-normalized embeddings.
+
+    Cosine and not dot product: the fine-tuned model in Part 5 is trained with a cosine objective,
+    and scoring the base checkpoint by dot while the fine-tune is scored by cosine would put a
+    similarity-function change inside the row that claims to measure fine-tuning.
+    """
+
+    def __init__(self, texts: list[str], *, model_name: str, cache_key: str, cache_dir: Path,
+                 precheck=None):
+        import numpy as np
+
+        self.np = np
+        self.model_name = model_name
+        self.query_prefix = query_prefix(model_name)
+        self._model = None
+        cache = cache_dir / f"emb-{_slug(model_name)}-{cache_key}.npy"
+        # What the truncation check measured, kept next to the vectors it cleared. Without it a
+        # cache hit would leave `max_seq_length` blank in the results row, and a row that cannot
+        # say which sequence limit it was scored under cannot answer the truncation question later.
+        self._audit_path = cache.with_suffix(".audit.json")
+        self.audit: dict = {}
+        if self._audit_path.exists():
+            self.audit = json.loads(self._audit_path.read_text(encoding="utf-8"))
+        if cache.exists():
+            # A cache file is proof the truncation check passed for this exact key: the key covers
+            # the checkpoint, the corpus hash and the chunking hash, and the check runs before the
+            # encode that writes the file. Re-running it here would load the model just to re-derive
+            # a verdict that cannot have changed.
+            self.embeddings = np.load(cache)
+            if self.embeddings.shape[0] != len(texts):
+                raise ValueError(f"cached embeddings {cache} have the wrong row count")
+        else:
+            if precheck is not None:
+                precheck(self)
+            self.embeddings = self._encode(texts)
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            np.save(cache, self.embeddings)
+            if self.audit:
+                self._audit_path.write_text(json.dumps(self.audit, indent=2) + "\n",
+                                            encoding="utf-8")
+
+    def _load_model(self):
+        if self._model is None:
+            from sentence_transformers import SentenceTransformer
+
+            self._model = SentenceTransformer(self.model_name)
+        return self._model
+
+    def _encode(self, texts: list[str]):
+        model = self._load_model()
+        return model.encode(
+            texts,
+            batch_size=64,
+            convert_to_numpy=True,
+            normalize_embeddings=True,
+            show_progress_bar=True,
+        )
+
+    def token_lengths(self, texts: list[str]) -> tuple[int, list[int]]:
+        """(max_seq_length, per-passage tokenized length) using the checkpoint's own tokenizer."""
+        model = self._load_model()
+        tok = model.tokenizer
+        limit = int(model.max_seq_length)
+        lengths = [len(tok(text, add_special_tokens=True)["input_ids"]) for text in texts]
+        return limit, lengths
+
+    def top(self, query: str, depth: int) -> list[tuple[int, float]]:
+        model = self._load_model()
+        vector = model.encode(
+            [self.query_prefix + query], convert_to_numpy=True, normalize_embeddings=True
+        )[0]
+        # Cosine is in [-1, 1], so unlike BM25 a relevant-but-weak hit can score negative. Passing
+        # the floor through would drop those; the floor belongs to lexical scoring only.
+        return _top_indices(self.embeddings @ vector, depth, floor=None)
+
+
+def _top_indices(scores, depth: int, *, floor: float | None = 0.0) -> list[tuple[int, float]]:
+    """Deepest-`depth` rows, ties broken by row index.
+
+    Row order is sorted passage id, so the tie-break is deterministic and identical across
+    components — without it, two configs could differ only in how numpy happened to order equal
+    scores, and the ablation would show movement that is not retrieval.
+
+    `floor` drops non-scoring rows. A BM25 score of 0 means the query and the passage share no term
+    at all, so returning those would pad the candidate list to `depth` with arbitrary passages and
+    quietly inflate the fused result. Dense scores are cosines and have no such zero point, so the
+    floor is passed as None there.
+    """
+    ranked = sorted(range(len(scores)), key=lambda i: (-float(scores[i]), i))
+    out = [(i, float(scores[i])) for i in ranked[:depth]]
+    if floor is None:
+        return out
+    return [(i, s) for i, s in out if s > floor]
+
+
+def rrf(rankings: list[list[str]], k: int = RRF_K) -> list[tuple[str, float]]:
     """Reciprocal Rank Fusion: score each candidate as sum of 1/(k + rank_i).
 
     RRF consumes only ranks, never scores — which is exactly why it survives in production.
@@ -73,9 +392,52 @@ def rrf(rankings: list[list[str]], k: int = RRF_K) -> list[str]:
     Do not use weighted-sum as the fusion baseline. Run it once as an ablation row, show it
     losing, and move on.
     """
-    raise NotImplementedError
+    fused: dict[str, float] = {}
+    best_rank: dict[str, int] = {}
+    for ranking in rankings:
+        for rank, pid in enumerate(ranking, start=1):
+            fused[pid] = fused.get(pid, 0.0) + 1.0 / (k + rank)
+            best_rank[pid] = min(best_rank.get(pid, rank), rank)
+    order = sorted(fused, key=lambda pid: (-fused[pid], best_rank[pid], pid))
+    return [(pid, fused[pid]) for pid in order]
 
 
 def weighted_sum_fusion(rankings, weights):
-    """The ablation row that exists to lose. See rrf() for why."""
-    raise NotImplementedError
+    """The ablation row that exists to lose. See rrf() for why.
+
+    Takes SCORED rankings — list of [(passage_id, score)] — because that is the whole problem
+    with it: it cannot run on ranks, so it needs a normalization, and there is no principled one
+    between an unbounded BM25 score and a cosine. Min-max per candidate list is the usual
+    invention and it is the one implemented here, so that the row in the table is the honest
+    version of what people actually ship.
+
+    The failure is not that it scores badly. It is that min-max re-derives itself from whatever
+    scores happen to be in *this* candidate list, so the fusion silently re-tunes whenever either
+    retriever changes — and a fusion whose behaviour depends on the query's score spread is not a
+    fixed configuration you can put in an ablation table and defend.
+    """
+    if len(rankings) != len(weights):
+        raise ValueError("one weight per ranking")
+    fused: dict[str, float] = {}
+    for ranking, weight in zip(rankings, weights):
+        scores = [score for _, score in ranking]
+        if not scores:
+            continue
+        low, high = min(scores), max(scores)
+        span = (high - low) or 1.0
+        for pid, score in ranking:
+            fused[pid] = fused.get(pid, 0.0) + weight * (score - low) / span
+    return [(pid, fused[pid]) for pid in sorted(fused, key=lambda p: (-fused[p], p))]
+
+
+# --------------------------------------------------------------------------------------
+
+def _chunking_key(chunking: dict) -> str:
+    """Compare chunking configs by their effective values, not by which keys were spelled out."""
+    full = {"size": 512, "overlap": 0.0, "structure_aware": False}
+    full.update({k: v for k, v in chunking.items() if k in full})
+    return json.dumps(full, sort_keys=True)
+
+
+def _slug(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")

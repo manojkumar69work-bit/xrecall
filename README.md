@@ -30,12 +30,50 @@ question ──→ [decompose if multi-hop] ──→ ┌─ BM25 ────�
                                     └─→ answer, with passage citations        └─→ abstain
 ```
 
-> **Status: in development.** Every number below is a placeholder until `results/` is populated.
-> Nothing here is reported from imagination.
+> **Status: in development.** The corpus, the question families, the relevance attack and the
+> frozen retrieval baselines are real and reproducible; everything from the fine-tune onward is a
+> placeholder until `results/` is populated. Nothing here is reported from imagination.
 
 ---
 
 ## Results
+
+### Baselines — frozen before anything is trained
+
+`make baseline`, dev cohort (271 questions, 233 answerable), recall@20, fact-level gold, corpus
+`ce41d25b`. BM25 is `rank_bm25` at k1=1.5/b=0.75; dense is `BAAI/bge-small-en-v1.5` off the shelf;
+hybrid is RRF at k=60 over both at candidate depth 200.
+
+| Family | BM25 | Dense (off-the-shelf) | Hybrid RRF | gold set |
+|---|---|---|---|---|
+| `causal_recall` | **0.628** | 0.662 | 0.667 | 6.3 |
+| `multi_hop_dependency` | **0.917** | 0.737 | 0.859 | 2.9 |
+| `near_duplicate` | 0.595 | 0.453 | **0.720** | 3.0 |
+| `policy_constraint` | 0.500 | 0.517 | **0.517** | 2.0 |
+| `procedure_lookup` | 0.368 | 0.509 | **0.526** | 3.0 |
+| `synthesis` | 0.019 | 0.191 | **0.199** | 4.1 |
+| `temporal_change` | 0.000 | **0.104** | 0.035 | 3.8 |
+| **macro** | 0.432 | 0.453 | **0.503** | 3.6 |
+
+Read the per-family column, not the macro. Three things in it are the reason the project exists:
+
+- **BM25 scores exactly 0.000 on `temporal_change` and 0.019 on `synthesis`.** Not low — nothing.
+  Both families ask for a date-bounded set of one-line entries, and the window boundaries are
+  *incident* dates that never appear in the changelog lines being asked for. The gold entries rank
+  36–1500 rather than absent, so the evidence is retrievable and the ranking is what fails. These
+  are the two families decomposition and metadata filtering exist for, and they now have a floor to
+  be measured against.
+- **Dense loses to BM25 on `near_duplicate` (0.453 vs 0.595).** Expected and load-bearing: sibling
+  runbooks are near-identical wording with different correct values, which is exactly what an
+  off-the-shelf embedding cannot separate. It is the headroom the Part 5 fine-tune is aimed at.
+- **Hybrid is not uniformly better.** It wins the macro (+0.05 over dense) and five families, and
+  it *loses* `multi_hop_dependency` to BM25 (0.859 vs 0.917) and `temporal_change` to dense
+  (0.035 vs 0.104) — fusion averaging away a component that was right alone. An average-only table
+  would have shown a clean win and hidden both.
+
+**The Part 5 gate passes:** hybrid macro recall@20 is 0.503 against a 0.95 near-ceiling threshold.
+The corpus is not too easy, so there is room for the trained rows to move into. `make baseline`
+exits non-zero if that ever stops being true.
 
 ### The ablation — cumulative, per family, nDCG@10
 
@@ -126,7 +164,7 @@ make corpus && make baseline && make train-embed && make distill-rerank && make 
 
 ## The corpus
 
-~8–12k passages across seven stores: services (~60, with the dependency DAG), runbooks (~120),
+Seven stores: services (~60, with the dependency DAG), runbooks (~120),
 postmortems (~400), changelog (~3k entries), alerts (~200), noisy chat threads (~600), and
 X-World's four policy documents.
 
@@ -149,6 +187,33 @@ information in a different document as a miss, and because restatement is uneven
 families, that noise is correlated with the very thing being measured.
 
 Graded relevance falls out for free: fact coverage is the nDCG gain term.
+
+## Chunking and the encoder — measured, not defaulted
+
+Current layout: **6,604 passages** from 11,764 units, structure-aware, 256-token budget, no
+overlap. Marked *provisional* in `results/corpus_hash.json` until the `make chunking` sweep runs and
+freezes a winner — the number is recorded next to the corpus hash so a passage count is never
+mistaken for a property of the corpus itself.
+
+Two decisions here were forced by measurement rather than chosen, and both are worth more than the
+numbers they produced:
+
+- **Chars-per-token was wrong by 30%.** The chunker groups units under a character budget, because
+  the released benchmark must chunk identically whether or not `transformers` is installed — a
+  layout that depended on the real tokenizer would make passage ids depend on the install. The
+  budget used the standard four-characters-per-token approximation; measured against the encoder's
+  own tokenizer over all 11,764 units, this corpus runs **2.81 chars/token median, 1.78 minimum**,
+  because it is markdown full of identifiers, backticked expressions and dates. The estimate is now
+  calibrated to 3, and `Index._assert_no_truncation` — the pitfall-4 check — is what caught it: on
+  its first real run, **57 of 6,288 passages were being silently truncated** by the encoder. That
+  check is a test in the suite, not a one-off.
+- **`BAAI/bge-small-en-v1.5`, not `all-MiniLM-L6-v2`.** MiniLM caps at 256 tokens, so two thirds of
+  the {256, 512, 1024} chunking grid could never have been encoded, and "chunk size dominates
+  retrieval more than model choice" would have been a claim about a grid the encoder never allowed.
+  bge-small is the same size class (384 dims, 33M params) with a 512-token limit. It is the same
+  checkpoint the Part 5 fine-tune starts from, so `dense_base → dense_ft` measures fine-tuning and
+  not a model swap. bge wants an instruction prefix on queries and bare passages; that lives in one
+  place and a test pins it.
 
 ## The eight question families
 
@@ -196,6 +261,9 @@ the time is a waste of money that looks like progress.
   would start to matter.
 - **The graph layer is not GraphRAG.** It is structured filtering plus traversal over a
   dependency graph that already existed, and it helps on exactly two families.
+- **The chunking sweep's 1024-token row is unreachable** for any encoder in this size class, and
+  the table will report it as unavailable rather than omitting it. Testing it would mean adopting a
+  long-context embedding model unrepresentative of what a small production retriever looks like.
 - **Abstention thresholds are tuned on dev and reported on test, once.**
 
 ## Licence

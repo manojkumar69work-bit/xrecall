@@ -3,11 +3,13 @@
 These fail until the corresponding module is built. That is intentional — they are the
 definition of done for Parts 2, 3, 4 and 9, not an afterthought.
 
-Four are now green (steps 1 and 2: corpus, graph, questions, the relevance function). The two
-still marked xfail are the definition of done for steps 3 and 4:
+All six are now green. The last two to land were the definition of done for steps 3 and 4:
 
-    test_splits_share_no_entities             -> split_by_entity_cohort  (step 3)
-    test_no_chunk_exceeds_model_max_seq_length -> retrieval/index.py     (step 4)
+    test_splits_share_no_entities              -> split_by_entity_cohort  (step 3)
+    test_no_chunk_exceeds_model_max_seq_length -> retrieval/index.py      (step 4)
+
+The second one is the reason this file exists rather than being a formality: it failed on its
+first real run and cost the corpus a re-chunk.
 """
 
 import pytest
@@ -94,7 +96,6 @@ def test_provenance_is_not_frozen_to_disk(corpus_dir):
     assert set(coarse.facts[fact_id].passage_ids) <= set(coarse.passages)
 
 
-@pytest.mark.xfail(reason="step 3 — not built yet", raises=NotImplementedError, strict=True)
 def test_splits_share_no_entities(corpus, qs):
     """A different generation seed is not a different corpus if the same service names appear.
     A fine-tuned embedding model memorises entity names ferociously — this is the single easiest
@@ -121,19 +122,31 @@ def test_traversal_direction():
     assert graph.traverse(g, "web", hops=2, direction="dependencies") == {"api", "db"}
 
 
-@pytest.mark.xfail(reason="step 4 — needs retrieval/index.py", raises=(NotImplementedError, ImportError), strict=True)
-def test_no_chunk_exceeds_model_max_seq_length(corpus):
+def test_no_chunk_exceeds_model_max_seq_length(corpus, tmp_path):
     """Silent truncation (pitfall 4): the model drops the tail of every over-long passage with
     no error and no warning, facts at the end of a runbook become unretrievable, and the loss
-    curve looks perfect throughout. Re-assert on any base-model change; the limit moves."""
-    from retrieval.index import Index, IndexConfig
+    curve looks perfect throughout. Re-assert on any base-model change; the limit moves.
 
-    idx = Index(corpus, IndexConfig(chunking=corpus.chunking, embed_model=BASE_MODEL))
-    idx._assert_no_truncation()
+    This is the test that already earned its keep. On its first real run it found 57 truncated
+    passages, because `corpus.CHARS_PER_TOKEN` was the English-prose 4 while this corpus tokenizes
+    at 2.81 — see that constant's calibration note.
 
+    Skipped without the retrieval extra, because it needs the real tokenizer. That is the whole
+    point of it: an approximation cannot check an approximation.
+    """
+    pytest.importorskip("sentence_transformers", reason="needs the retrieval extra")
+    from retrieval.index import BASE_EMBED_MODEL, Index, IndexConfig
 
-# ── helpers ───────────────────────────────────────────────────────────────────────────────
-BASE_MODEL = "TBD — pick in Part 5, and use the SAME checkpoint for the baseline and the fine-tune"
+    idx = Index(
+        corpus,
+        IndexConfig(
+            chunking=corpus.chunking, embed_model=BASE_EMBED_MODEL,
+            use_bm25=False, cache_dir=str(tmp_path),
+        ),
+    )
+    audit = idx.describe()
+    assert audit["max_passage_tokens"] <= audit["max_seq_length"]
+    assert audit["passages_checked"] == len(corpus.passages)
 
 
 def _three_node_graph() -> graph.Catalog:

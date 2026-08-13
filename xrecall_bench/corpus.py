@@ -178,12 +178,24 @@ CHUNKING_GRID = [
 # next to the passage count, so the count is never mistaken for a property of the corpus itself.
 PROVISIONAL_CHUNKING = {"structure_aware": True, "size": 256, "overlap": 0.0}
 
-# Token counting without a tokenizer, because `xrecall_bench` must import without torch. Four
-# characters per token is the usual English approximation and it is only used to *group* units,
-# never to truncate one. The real check — no tokenized chunk exceeds the encoder's
+# Token counting without a tokenizer, because `xrecall_bench` must import without torch. Used only
+# to *group* units, never to truncate one. The real check — no tokenized chunk exceeds the encoder's
 # max_seq_length — belongs to `Index._assert_no_truncation` (pitfall 4) and runs with the actual
-# tokenizer once a base model is chosen.
-CHARS_PER_TOKEN = 4
+# tokenizer.
+#
+# CALIBRATED, not assumed. The usual four-characters-per-token approximation is English prose; this
+# corpus is markdown full of identifiers, backticked expressions and dates, which tokenize far more
+# densely. Measured over all 11,764 units with the base encoder's own tokenizer: median 2.81
+# chars/token, minimum 1.78. At 4 the estimator under-counted by enough that 57 passages exceeded a
+# 256-token limit and would have been silently truncated — the check caught it on its first run.
+#
+# 3 is the largest round value that leaves zero violations with margin (max observed 231 real tokens
+# under a 256-token budget, +5% passages versus 4). It stays char-based on purpose: a layout that
+# depended on the real tokenizer would make passage ids depend on whether transformers is installed,
+# and the released benchmark must chunk identically either way.
+# `test_no_passage_exceeds_the_encoder_limit` re-measures this whenever the retrieval extra is
+# installed, so a base-model change cannot quietly invalidate the calibration.
+CHARS_PER_TOKEN = 3
 
 # Unit kinds that always become one passage each, regardless of chunk size. This is not a
 # count-inflation trick; it is a correctness requirement, and it is the subtlest thing in this file.

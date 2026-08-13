@@ -20,9 +20,13 @@ chunking:
 attack:
 	python -m scripts.attack_relevance --corpus data/corpus --out results
 
-# Part 5 — BM25, off-the-shelf dense, hybrid RRF. Freeze before training anything.
+# Part 5 — BM25, off-the-shelf dense, hybrid RRF. Freeze before training anything. Writes
+# results/baselines.csv and exits non-zero if hybrid is already near-ceiling, which would mean the
+# corpus is too easy to train on and Part 2 needs harder near-duplicates.
+# --retrieval-only is required until an answerer exists: retrieval and end-to-end are supposed to be
+# reported side by side, and the flag is what stops a half table being read as the whole one.
 baseline:
-	python -m eval.run_eval --configs bm25,dense_base,hybrid_rrf --split dev
+	python -m eval.run_eval --configs bm25,dense_base,hybrid_rrf --split dev --retrieval-only
 
 # Part 5 — hard negatives from the BASELINE hybrid, fact-level false-negative filter
 mine:

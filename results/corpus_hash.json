@@ -8,7 +8,7 @@
     "size": 256,
     "overlap": 0.0
   },
-  "chunking_hash": "0005d05169aeb067d418e4c1334d37ab7d0173d89e96c1f77a9d2ff392ffc61a",
+  "chunking_hash": "91857ca977d2f1c4aded1fb59fb48a82845b9566aa30dc54dea8d23363d096c0",
   "chunking_is_provisional": true,
   "stores": {
     "chunking": {
@@ -17,7 +17,7 @@
       "overlap": 0.0
     },
     "units_total": 11764,
-    "passages_total": 6288,
+    "passages_total": 6604,
     "docs_total": 1305,
     "facts_total": 6091,
     "units_by_store": {
@@ -32,18 +32,18 @@
     "passages_by_store": {
       "alerts": 200,
       "changelog": 3024,
-      "policies": 5,
-      "postmortems": 2184,
-      "runbooks": 215,
+      "policies": 7,
+      "postmortems": 2422,
+      "runbooks": 291,
       "services": 60,
       "threads": 600
     },
     "passage_chars": {
       "min": 68,
-      "p50": 127,
-      "p95": 914,
-      "max": 1022,
-      "approx_tokens_p95": 228
+      "p50": 130,
+      "p95": 664,
+      "max": 767,
+      "approx_tokens_p95": 221
     }
   },
   "duplication": {
@@ -51,16 +51,17 @@
       "facts": 6091,
       "min": 1,
       "median": 1,
-      "max": 6,
-      "mean": 1.28,
+      "max": 7,
+      "mean": 1.3,
       "multi_passage_pct": 18.2,
       "histogram": {
         "1": 4980,
-        "2": 595,
-        "3": 428,
-        "4": 80,
-        "5": 6,
-        "6": 2
+        "2": 519,
+        "3": 495,
+        "4": 77,
+        "5": 17,
+        "6": 2,
+        "7": 1
       }
     },
     "by_fact_kind": {
@@ -165,14 +166,13 @@
       },
       "procedure": {
         "facts": 97,
-        "min": 2,
-        "median": 2,
+        "min": 3,
+        "median": 3,
         "max": 3,
-        "mean": 2.22,
+        "mean": 3.0,
         "multi_passage_pct": 100.0,
         "histogram": {
-          "2": 76,
-          "3": 21
+          "3": 97
         }
       },
       "queue": {
@@ -223,16 +223,16 @@
       },
       "threshold": {
         "facts": 97,
-        "min": 3,
+        "min": 4,
         "median": 4,
-        "max": 6,
-        "mean": 4.01,
+        "max": 7,
+        "mean": 4.25,
         "multi_passage_pct": 100.0,
         "histogram": {
-          "3": 9,
-          "4": 80,
-          "5": 6,
-          "6": 2
+          "4": 77,
+          "5": 17,
+          "6": 2,
+          "7": 1
         }
       },
       "tier": {
@@ -274,16 +274,16 @@
       "near_duplicate": {
         "facts": 160,
         "min": 2,
-        "median": 3,
-        "max": 6,
-        "mean": 3.0,
+        "median": 4,
+        "max": 7,
+        "mean": 3.13,
         "multi_passage_pct": 100.0,
         "histogram": {
           "2": 80,
-          "3": 9,
-          "4": 64,
-          "5": 5,
-          "6": 2
+          "4": 62,
+          "5": 16,
+          "6": 1,
+          "7": 1
         }
       },
       "policy_constraint": {
@@ -299,14 +299,13 @@
       },
       "procedure_lookup": {
         "facts": 97,
-        "min": 2,
-        "median": 2,
+        "min": 3,
+        "median": 3,
         "max": 3,
-        "mean": 2.22,
+        "mean": 3.0,
         "multi_passage_pct": 100.0,
         "histogram": {
-          "2": 76,
-          "3": 21
+          "3": 97
         }
       },
       "synthesis": {
@@ -369,16 +368,16 @@
       "near_duplicate": {
         "facts": 160,
         "min": 2,
-        "median": 3,
-        "max": 6,
-        "mean": 3.0,
+        "median": 4,
+        "max": 7,
+        "mean": 3.13,
         "multi_passage_pct": 100.0,
         "histogram": {
           "2": 80,
-          "3": 9,
-          "4": 64,
-          "5": 5,
-          "6": 2
+          "4": 62,
+          "5": 16,
+          "6": 1,
+          "7": 1
         }
       },
       "policy_constraint": {
@@ -394,14 +393,13 @@
       },
       "procedure_lookup": {
         "facts": 97,
-        "min": 2,
-        "median": 2,
+        "min": 3,
+        "median": 3,
         "max": 3,
-        "mean": 2.22,
+        "mean": 3.0,
         "multi_passage_pct": 100.0,
         "histogram": {
-          "2": 76,
-          "3": 21
+          "3": 97
         }
       },
       "synthesis": {
