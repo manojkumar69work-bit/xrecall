@@ -1,0 +1,495 @@
+{
+  "generator_version": "0.1.0",
+  "seed": 1,
+  "frozen_now": "2026-08-05",
+  "corpus_hash": "ce41d25bfb53a08e5fc0dcd91ab6ab47d7215b610ac3cff3f3704cc522ea5d41",
+  "chunking": {
+    "structure_aware": true,
+    "size": 256,
+    "overlap": 0.0
+  },
+  "chunking_hash": "0005d05169aeb067d418e4c1334d37ab7d0173d89e96c1f77a9d2ff392ffc61a",
+  "chunking_is_provisional": true,
+  "stores": {
+    "chunking": {
+      "structure_aware": true,
+      "size": 256,
+      "overlap": 0.0
+    },
+    "units_total": 11764,
+    "passages_total": 6288,
+    "docs_total": 1305,
+    "facts_total": 6091,
+    "units_by_store": {
+      "alerts": 200,
+      "changelog": 3024,
+      "policies": 20,
+      "postmortems": 3398,
+      "runbooks": 776,
+      "services": 60,
+      "threads": 4286
+    },
+    "passages_by_store": {
+      "alerts": 200,
+      "changelog": 3024,
+      "policies": 5,
+      "postmortems": 2184,
+      "runbooks": 215,
+      "services": 60,
+      "threads": 600
+    },
+    "passage_chars": {
+      "min": 68,
+      "p50": 127,
+      "p95": 914,
+      "max": 1022,
+      "approx_tokens_p95": 228
+    }
+  },
+  "duplication": {
+    "overall": {
+      "facts": 6091,
+      "min": 1,
+      "median": 1,
+      "max": 6,
+      "mean": 1.28,
+      "multi_passage_pct": 18.2,
+      "histogram": {
+        "1": 4980,
+        "2": 595,
+        "3": 428,
+        "4": 80,
+        "5": 6,
+        "6": 2
+      }
+    },
+    "by_fact_kind": {
+      "action_item": {
+        "facts": 998,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 998
+        }
+      },
+      "alert_binding": {
+        "facts": 200,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 200
+        }
+      },
+      "change": {
+        "facts": 3000,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 3000
+        }
+      },
+      "dependency": {
+        "facts": 81,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 81
+        }
+      },
+      "escalation_target": {
+        "facts": 97,
+        "min": 2,
+        "median": 2,
+        "max": 2,
+        "mean": 2.0,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "2": 97
+        }
+      },
+      "freeze": {
+        "facts": 24,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 24
+        }
+      },
+      "impact": {
+        "facts": 400,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 400
+        }
+      },
+      "owner": {
+        "facts": 60,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 60
+        }
+      },
+      "policy_clause": {
+        "facts": 20,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 20
+        }
+      },
+      "procedure": {
+        "facts": 97,
+        "min": 2,
+        "median": 2,
+        "max": 3,
+        "mean": 2.22,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "2": 76,
+          "3": 21
+        }
+      },
+      "queue": {
+        "facts": 97,
+        "min": 1,
+        "median": 1,
+        "max": 2,
+        "mean": 1.21,
+        "multi_passage_pct": 20.6,
+        "histogram": {
+          "1": 77,
+          "2": 20
+        }
+      },
+      "root_cause": {
+        "facts": 400,
+        "min": 2,
+        "median": 3,
+        "max": 3,
+        "mean": 3.0,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "2": 2,
+          "3": 398
+        }
+      },
+      "rotation": {
+        "facts": 60,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 60
+        }
+      },
+      "signature": {
+        "facts": 400,
+        "min": 2,
+        "median": 2,
+        "max": 2,
+        "mean": 2.0,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "2": 400
+        }
+      },
+      "threshold": {
+        "facts": 97,
+        "min": 3,
+        "median": 4,
+        "max": 6,
+        "mean": 4.01,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "3": 9,
+          "4": 80,
+          "5": 6,
+          "6": 2
+        }
+      },
+      "tier": {
+        "facts": 60,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 60
+        }
+      }
+    },
+    "by_family": {
+      "causal_recall": {
+        "facts": 357,
+        "min": 2,
+        "median": 3,
+        "max": 3,
+        "mean": 2.99,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "2": 2,
+          "3": 355
+        }
+      },
+      "multi_hop_dependency": {
+        "facts": 492,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 492
+        }
+      },
+      "near_duplicate": {
+        "facts": 160,
+        "min": 2,
+        "median": 3,
+        "max": 6,
+        "mean": 3.0,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "2": 80,
+          "3": 9,
+          "4": 64,
+          "5": 5,
+          "6": 2
+        }
+      },
+      "policy_constraint": {
+        "facts": 240,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 240
+        }
+      },
+      "procedure_lookup": {
+        "facts": 97,
+        "min": 2,
+        "median": 2,
+        "max": 3,
+        "mean": 2.22,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "2": 76,
+          "3": 21
+        }
+      },
+      "synthesis": {
+        "facts": 700,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 700
+        }
+      },
+      "temporal_change": {
+        "facts": 704,
+        "min": 1,
+        "median": 1,
+        "max": 1,
+        "mean": 1.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "1": 704
+        }
+      },
+      "unanswerable": {
+        "facts": 0
+      }
+    },
+    "gold_set_size_by_family": {
+      "causal_recall": {
+        "facts": 160,
+        "min": 5,
+        "median": 6,
+        "max": 9,
+        "mean": 6.68,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "5": 1,
+          "6": 122,
+          "8": 1,
+          "9": 36
+        }
+      },
+      "multi_hop_dependency": {
+        "facts": 105,
+        "min": 1,
+        "median": 3,
+        "max": 6,
+        "mean": 2.94,
+        "multi_passage_pct": 77.1,
+        "histogram": {
+          "1": 24,
+          "2": 21,
+          "3": 27,
+          "4": 12,
+          "5": 12,
+          "6": 9
+        }
+      },
+      "near_duplicate": {
+        "facts": 160,
+        "min": 2,
+        "median": 3,
+        "max": 6,
+        "mean": 3.0,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "2": 80,
+          "3": 9,
+          "4": 64,
+          "5": 5,
+          "6": 2
+        }
+      },
+      "policy_constraint": {
+        "facts": 120,
+        "min": 2,
+        "median": 2,
+        "max": 2,
+        "mean": 2.0,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "2": 120
+        }
+      },
+      "procedure_lookup": {
+        "facts": 97,
+        "min": 2,
+        "median": 2,
+        "max": 3,
+        "mean": 2.22,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "2": 76,
+          "3": 21
+        }
+      },
+      "synthesis": {
+        "facts": 156,
+        "min": 2,
+        "median": 4,
+        "max": 15,
+        "mean": 4.49,
+        "multi_passage_pct": 100.0,
+        "histogram": {
+          "2": 30,
+          "3": 32,
+          "4": 32,
+          "5": 20,
+          "6": 13,
+          "7": 15,
+          "8": 9,
+          "10": 1,
+          "11": 1,
+          "12": 1,
+          "13": 1,
+          "15": 1
+        }
+      },
+      "temporal_change": {
+        "facts": 170,
+        "min": 1,
+        "median": 4,
+        "max": 8,
+        "mean": 4.14,
+        "multi_passage_pct": 85.9,
+        "histogram": {
+          "1": 24,
+          "2": 28,
+          "3": 20,
+          "4": 25,
+          "5": 17,
+          "6": 24,
+          "7": 21,
+          "8": 11
+        }
+      },
+      "unanswerable": {
+        "facts": 157,
+        "min": 0,
+        "median": 0,
+        "max": 0,
+        "mean": 0.0,
+        "multi_passage_pct": 0.0,
+        "histogram": {
+          "0": 157
+        }
+      }
+    }
+  },
+  "questions": {
+    "total": 1125,
+    "per_cohort_per_family": {
+      "train": {
+        "procedure_lookup": 62,
+        "near_duplicate": 90,
+        "multi_hop_dependency": 62,
+        "temporal_change": 90,
+        "causal_recall": 90,
+        "policy_constraint": 70,
+        "synthesis": 90,
+        "unanswerable": 87
+      },
+      "dev": {
+        "procedure_lookup": 19,
+        "near_duplicate": 38,
+        "multi_hop_dependency": 26,
+        "temporal_change": 40,
+        "causal_recall": 40,
+        "policy_constraint": 30,
+        "synthesis": 40,
+        "unanswerable": 38
+      },
+      "test": {
+        "procedure_lookup": 16,
+        "near_duplicate": 32,
+        "multi_hop_dependency": 17,
+        "temporal_change": 40,
+        "causal_recall": 30,
+        "policy_constraint": 20,
+        "synthesis": 26,
+        "unanswerable": 32
+      }
+    }
+  }
+}
