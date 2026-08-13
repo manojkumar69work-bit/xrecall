@@ -759,16 +759,67 @@ def cohort_of(corpus, question: Question) -> str:
 SPLIT_RATIOS = {"train": 0.7, "dev": 0.15, "test": 0.15}
 
 
-def split_by_entity_cohort(questions: list[Question], seed: int) -> dict[str, list[Question]]:
+def split_by_entity_cohort(questions: list[Question], seed: int = 0) -> dict[str, list[Question]]:
     """Partition entities into train/dev/test cohorts, then route questions by entity.
 
-    Not built yet — this is step 3, and it is deliberately separate from question generation. The
-    cohort boundary itself already exists: it is `graph.TEAM_SPLITS`, inherited from X-World so
-    the Part 10 bridge is not contaminated (see graph.py's module docstring). What remains here is
-    the routing, the ratio reporting, and the disjointness assertion that
-    `tests/test_smoke.py::test_splits_share_no_entities` pins.
+    The cohort boundary is not drawn here and is not drawn from `seed`: it is `graph.TEAM_SPLITS`,
+    inherited from X-World so the Part 10 bridge is not contaminated (see graph.py's module
+    docstring). `seed` is accepted and ignored for exactly that reason — a resampled partition
+    would silently break the bridge alignment and every entity-disjointness claim made against an
+    earlier run. Nothing in this function is random.
+
+    Routing reads the team off the entity id rather than the catalog, because a service id IS
+    `{team}-{suffix}` by construction (graph.SERVICE_SUFFIXES) and this keeps the split usable on
+    a question list alone — the disjointness test takes no corpus. `test_split_routing_agrees_with_
+    the_catalog` pins the two derivations against each other so the shortcut cannot drift.
     """
-    raise NotImplementedError
+    del seed  # see docstring: the partition is inherited, never sampled
+    out: dict[str, list[Question]] = {s: [] for s in graph.SPLITS}
+    for q in questions:
+        out[_cohort_from_ids(q)].append(q)
+
+    for split, rows in out.items():
+        missing = set(ALL_FAMILIES) - families_present(rows)
+        if missing:
+            raise AssertionError(
+                f"the {split} cohort has no questions for {sorted(missing)} — a cohort split can "
+                "strand a family entirely, and a family missing from test cannot be reported on"
+            )
+    for a, b in (("train", "dev"), ("train", "test"), ("dev", "test")):
+        shared = entities_in(out[a]) & entities_in(out[b])
+        if shared:
+            raise AssertionError(f"{a}/{b} share entities: {sorted(shared)[:5]}")
+    return out
+
+
+def _cohort_from_ids(q: Question) -> str:
+    """The cohort of a question, from its entity ids alone."""
+    splits = sorted({
+        graph.TEAM_SPLITS[e.split("-", 1)[0]]
+        for e in q.entity_ids
+        if e.split("-", 1)[0] in graph.TEAM_SPLITS
+    })
+    if len(splits) == 1:
+        return splits[0]
+    if not splits and q.cohort_hint:
+        # Family 8's `nonexistent_entity` mode names no service that exists, so there is nothing
+        # to route on and the hint is the only cohort signal.
+        return q.cohort_hint
+    raise AssertionError(
+        f"{q.question_id} has no single cohort (entities {q.entity_ids} -> {splits}, "
+        f"hint {q.cohort_hint!r})"
+    )
+
+
+def observed_ratios(splits: dict[str, list[Question]]) -> dict[str, float]:
+    """Share of questions per split, for reporting next to SPLIT_RATIOS.
+
+    They will not match exactly and are not meant to: the ratio is a property of how many services
+    each team owns and how many questions each family could build from them, not a sampling target.
+    Reporting both is how the gap stays visible instead of being assumed away.
+    """
+    total = sum(len(v) for v in splits.values()) or 1
+    return {s: len(v) / total for s, v in splits.items()}
 
 
 def entities_in(questions: list[Question]) -> set[str]:
