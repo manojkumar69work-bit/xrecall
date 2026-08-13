@@ -1,4 +1,4 @@
-.PHONY: install test corpus chunking baseline mine train-embed judgments distill-rerank eval bench bridge clean
+.PHONY: install test corpus chunking attack baseline mine train-embed judgments distill-rerank eval bench bridge clean
 
 install:
 	pip install -e ".[retrieval,distill,dev]"
@@ -13,6 +13,12 @@ corpus:
 # Part 2 — {256,512,1024} x {0,15%} + structure-aware. Run once, freeze the winner.
 chunking:
 	python -m scripts.build_corpus --chunking-sweep
+
+# Part 3 / pitfall 2 — attack the gold-label definition BEFORE spending anything on training.
+# Scores one fixed retrieval run under fact-level and strict passage-ID gold, per family. Exits
+# non-zero if the corpus does not restate facts enough for fact-level relevance to matter.
+attack:
+	python -m scripts.attack_relevance --corpus data/corpus --out results
 
 # Part 5 — BM25, off-the-shelf dense, hybrid RRF. Freeze before training anything.
 baseline:
