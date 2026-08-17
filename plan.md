@@ -65,3 +65,36 @@ transfer check. **Never cut the ablation table or the fine-tuning.**
 - [ ] `retrieval/decompose.py` (stub) — decomposition for families 3, 4, 7. Optional: SFT X-World's
       student on collected decompositions. **First thing to cut if behind.**
 - [ ] Update README ablation + end-to-end tables with real numbers.
+
+## Phase D — Week 6: serving, transfer check, X-World bridge, README
+
+- [ ] `scripts/bench_index.py` (stub) — index sweep:
+  - Exact (flat) vs HNSW {M=16,32} × {efConstruction=200,400} × {efSearch=32,64,128}.
+  - Report recall-vs-exact, p95, build time, memory. **Never omit efConstruction** (pitfall 14).
+  - Compression funnel, scaled to this corpus (250 → 100 → 50 → 10): binary → int8 → fp32 →
+    cross-encoder. Per-stage recall + cumulative latency. Honest framing: demo of the pattern,
+    exact search would have been fine at this scale.
+- [ ] `results/cost.csv` — per-1k-queries self-hosted vs hosted API, crossover volume.
+- [ ] Transfer check (`results/transfer.csv`):
+  - Final stack zero-shot on 2–3 small BEIR sets (SciFact, NFCorpus, FiQA). Expecting a *loss* —
+      report it honestly.
+  - ~50 hand-written questions + hand-marked gold over real public postmortems.
+  - README paragraph on what synthetic evaluation does and doesn't prove.
+- [ ] `scripts/bridge_xworld.py` (stub) — X-World `search_runbooks` under four conditions:
+      none / BM25 / X-Recall stack / oracle, plus **format-only** and **content-only** controls.
+      Report all six rows; a regression after swap is tool-format drift until the controls say
+      otherwise (pitfall 17).
+- [ ] `make chunking` sweep run + freeze winner; un-provision the corpus layout in
+      `results/corpus_hash.json`; hash-assert the corpus generator (pitfall 18).
+- [ ] README: fill every `—` in the results tables from `results/`. Only measured numbers.
+- [ ] Definition-of-done checklist pass over `X-Recall-Project-Spec.md` Part 14.
+
+## Standing rules (from the spec, non-negotiable)
+
+- One relevance function (`Corpus.relevant_passages`) used by miner, evaluator, leaderboard. Never a
+  hand-written gold passage list.
+- `eval/run_eval.py` is the only place metrics are computed.
+- Same base checkpoint before/after fine-tuning (pitfall 15).
+- All 8 families in every cohort; splits asserted by test.
+- No LLM judge in any headline number (family 7's prose column stays separate and flagged).
+- No API keys in git history. No real operational data.
