@@ -47,3 +47,21 @@ transfer check. **Never cut the ablation table or the fine-tuning.**
       on the frozen test cohort (`make eval`):
       BM25 → dense_base → hybrid RRF → +dense_ft → +reranker → +graph → +decomposition.
       Rows where a component does nothing are as valuable as rows where it helps.
+
+## Phase C — Week 5: graph traversal, decomposition, abstention, grounding
+
+- [ ] `retrieval/index.py` graph-traversal config: entity resolution in the question, DAG traversal
+      (k hops — dependents vs dependencies direction, with a hand-drawn 3-node test), retrieve
+      restricted to passages linked to the traversed set, union with flat retrieval.
+- [ ] Ablation rows for graph: must move `multi_hop_dependency` + `temporal_change`, leave the rest
+      flat. If it moves everything → leak.
+- [ ] `retrieval/answer.py` (stub) — end-to-end answerer with:
+  - Passage citations on every answer.
+  - Grounding metrics: citation precision/recall vs gold, unsupported-claim rate (strict, via fact
+    table — no judge for the structured families).
+  - Abstention: threshold tuned on dev once, reported on test (pitfall 13). Family 8 split into
+    plausible-but-absent vs nonexistent-entity, reported separately.
+  - False-abstain rate on families 1–7, always alongside abstention P/R.
+- [ ] `retrieval/decompose.py` (stub) — decomposition for families 3, 4, 7. Optional: SFT X-World's
+      student on collected decompositions. **First thing to cut if behind.**
+- [ ] Update README ablation + end-to-end tables with real numbers.
