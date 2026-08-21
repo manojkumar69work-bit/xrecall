@@ -1,16 +1,17 @@
 # X-Recall — Plan: everything still to do
 
-Status as of 2026-08-17: **weeks 1–2 of the spec are done and committed** — corpus, fact table,
-eight question families, entity-disjoint cohorts, fact-level gold attack, chunker + encoder
-selection, frozen retrieval baselines (`results/baselines.csv`). Everything below is the remaining
-work, in the order the spec dictates. Cut order if behind: decomposition, then index sweep, then
+Status as of 2026-08-21: **weeks 1–2 and week 3's mining half are done and committed** — corpus,
+fact table, eight question families, entity-disjoint cohorts, fact-level gold attack, chunker +
+encoder selection, frozen retrieval baselines (`results/baselines.csv`), hard negatives with the
+false-negative filter (`results/negatives.csv`). Everything below is the remaining work, in the
+order the spec dictates. Cut order if behind: decomposition, then index sweep, then
 transfer check. **Never cut the ablation table or the fine-tuning.**
 
 ---
 
 ## Phase A — Week 3: hard-negative mining + bi-encoder fine-tune
 
-- [ ] `scripts/mine_negatives.py` (currently `raise NotImplementedError`)
+- [x] `scripts/mine_negatives.py`
   - For each training question: top-50 from the **baseline hybrid** retriever (NOT the model being
     trained — pitfall 7).
   - Drop everything in the gold set, then drop everything whose linked facts overlap the gold facts
@@ -18,6 +19,12 @@ transfer check. **Never cut the ablation table or the fine-tuning.**
   - Keep 8–16 negatives per question.
   - Log the fraction dropped as false negatives → `results/negatives.csv`. Expect 10–30%.
   - Writes `data/negatives.jsonl`.
+  - **Done.** 554 questions, 8,864 negatives, 2,189 pairs. False-negative rate **3.9%** over the
+    training slots a miner keeps, 1.6% over the whole candidate pool — same 417 passages, and the
+    first implementation reported the pool rate and looked like a corpus that needed no fact table.
+    The 10–30% band holds per family, not corpus-wide: 8.8% mean (5.4–14.1%) on the three families
+    that restate facts, exactly 0.0% on the four whose facts are each stated once. The band verdict
+    therefore FAILs and is deliberately non-blocking — see the module docstring.
 - [ ] `scripts/train_embed.py` (stub)
   - Base: `BAAI/bge-small-en-v1.5` (same checkpoint as `dense_base` — the delta measures
     fine-tuning, not a model swap).

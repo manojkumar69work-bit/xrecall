@@ -75,6 +75,51 @@ Read the per-family column, not the macro. Three things in it are the reason the
 The corpus is not too easy, so there is room for the trained rows to move into. `make baseline`
 exits non-zero if that ever stops being true.
 
+### Hard-negative mining — and the denominator that hides it
+
+`make mine`, train cohort (554 answerable questions), `hybrid_rrf` top-50, 16 negatives kept per
+question, corpus `ce41d25b`. Full table in `results/negatives.csv`, prose in
+`results/negatives.md`.
+
+| Family | gold | labelled drop | false neg /q | **batch rate** | pool rate |
+|---|---|---|---|---|---|
+| `causal_recall` | 6.7 | 2.3 | 2.27 | **14.1%** | 4.8% |
+| `procedure_lookup` | 3.0 | 0.9 | 1.27 | **6.9%** | 2.6% |
+| `near_duplicate` | 3.1 | 1.0 | 1.49 | **5.4%** | 3.0% |
+| `multi_hop_dependency` | 3.0 | 2.6 | 0.00 | **0.0%** | 0.0% |
+| `policy_constraint` | 2.0 | 1.5 | 0.00 | **0.0%** | 0.0% |
+| `synthesis` | 4.6 | 2.1 | 0.00 | **0.0%** | 0.0% |
+| `temporal_change` | 4.2 | 0.6 | 0.00 | **0.0%** | 0.0% |
+| **pooled** | 3.6 | 1.6 | 0.63 | **3.9%** | 1.6% |
+
+A false negative here is a passage that *answers the question* and would have been handed to the
+training loop labelled irrelevant: a restatement of a gold fact in a document no annotator marked
+up. The fact table catches every one of them exactly, which is the whole reason the corpus records
+provenance. Three things in the table are worth more than the numbers:
+
+- **The denominator decides whether you can see the problem at all.** Over every candidate the
+  retriever returned, the rate is **1.6%** — 417 of 26,834. Over the slots a miner actually keeps
+  and training actually consumes, the same 417 become **3.9%** — 349 of 8,864, because false
+  negatives are *relevant* passages, so the retriever ranks them high and they land in the slots
+  that get used. The candidates further down the pool were never at risk, and averaging over them
+  dilutes the harm by 3x. This project's first implementation reported the pool rate, failed its
+  own floor, and looked like a corpus that did not need a fact table.
+- **Four of seven families are 0.0%, and that is arithmetic rather than a measurement.** Their
+  answers are built from `change`, `action_item`, `dependency` and `policy_clause` facts, each
+  stated in exactly one passage, so the strict and fact-expanded gold sets are identical and no
+  false negative can exist. The spec's expected 10–30% is therefore a per-family property of
+  restatement density, not a corpus constant: on the three families that restate, it is **8.8%**
+  mean and 5.4–14.1%. Reporting a corpus-wide average would be reporting the family mix.
+- **The three affected families are the same three the Part 3 relevance attack found its discard
+  rate on** (`results/relevance_attack.md`) — two independent measurements, opposite directions,
+  no shared code but the fact table.
+
+Hardness of what training will see is reported next to the rate, because a mined negative that
+shares nothing with the question is a random negative with extra steps: 86% of `causal_recall`'s
+kept negatives carry a fact of the same *kind* as the answer and 100% come from a store the gold
+set also lives in, while `temporal_change`'s negatives are 99% same-entity but only 4% same-kind —
+the right service, the wrong sort of fact.
+
 ### The ablation — cumulative, per family, nDCG@10
 
 | Config | proc | near-dup | multi-hop | temporal | causal | policy | synth | unans | avg |
@@ -157,7 +202,7 @@ Development:
 ```bash
 git clone https://github.com/manojkumar69work-bit/xrecall && cd xrecall
 make install && make test
-make corpus && make baseline && make train-embed && make distill-rerank && make eval
+make corpus && make baseline && make mine && make train-embed && make distill-rerank && make eval
 ```
 
 ---
