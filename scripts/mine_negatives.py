@@ -416,3 +416,74 @@ def _csv_rows(result: dict) -> list[dict]:
         "false_negative_rate_batch": o["affected_rate_mean"],
     })
     return rows
+
+
+def _markdown(result: dict) -> str:
+    o = result["overall"]
+    lines = [
+        "# Hard-negative mining (Part 5)",
+        "",
+        (f"`{o['retriever']}` top-{o['candidate_depth']} over the **{o['split']}** cohort, "
+         f"{o['questions_mined']} questions, {o['per_question_cap']} negatives each."),
+        "",
+        ("| Family | gold | labelled drop | false neg /q | **batch rate** | pool rate | kept | "
+         "thin | entity | kind | store | rank |"),
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for family, r in result["per_family"].items():
+        lines.append(
+            f"| `{family}` | {r['gold_size_mean']} | {r['dropped_annotated_mean']} | "
+            f"{r['false_negatives_mean']} | **{r['false_negative_rate_batch']:.1%}** | "
+            f"{r['false_negative_rate_pool']:.1%} | {r['negatives_mean']} | "
+            f"{r['below_min_pct']:.0f}% | {r['shares_entity_pct']:.0f}% | "
+            f"{r['same_kind_pct']:.0f}% | {r['same_store_pct']:.0f}% | "
+            f"{r['negative_rank_mean']} |"
+        )
+    lines += [
+        "",
+        "**batch rate** — of the negatives a miner without the fact table would have *trained on*",
+        f"({o['per_question_cap']} per question), the share that carry a gold fact. **pool rate** —",
+        "the same count over every candidate retrieved. The batch rate is the headline because the",
+        "harm happens in the loss function, and false negatives are restatements of the answer, so",
+        "the retriever ranks them high and they land in the slots a miner keeps. Averaging over the",
+        "whole pool dilutes the harm with slots that were never at risk.",
+        "",
+        "**labelled drop** = passages a label file would have caught on its own. **thin** = questions",
+        f"left under {o['min_per_question']} negatives. **entity / kind / store** = share of the kept",
+        "negatives that name a question entity / carry a gold fact's kind / come from a store the",
+        "gold set also lives in — the hardness of what training will actually see.",
+        "",
+        (f"- Pooled batch rate **{o['false_negative_rate_batch']:.1%}** "
+         f"({o['naive_false_total']} of {o['naive_batch_slots']} training slots) against a pool "
+         f"rate of {o['false_negative_rate_pool']:.1%} "
+         f"({o['false_negatives_total']} of {o['survivors_total']} candidates) — the same "
+         "numerator, 3x apart."),
+        (f"- On the families that restate their facts ({', '.join(o['affected_families'])}): "
+         f"**{o['affected_rate_mean']:.1%}** mean, {o['affected_rate_min']:.1%} to "
+         f"{o['affected_rate_max']:.1%}."),
+        (f"- Exactly 0.0% on {', '.join(o['unaffected_families'])}: every fact behind those answers "
+         "is stated in one passage, so the strict and fact-expanded gold sets are identical and no "
+         "false negative can exist. Arithmetic, not a measurement — which is why the band is "
+         "checked against the affected families and not the corpus."),
+        (f"- {o['negatives_written']} negatives kept, fill rate {o['fill_rate']:.1%} at a "
+         f"{o['min_per_question']}-negative floor; {o['pairs_available']} (query, positive) pairs "
+         "available."),
+    ]
+    if o["excluded_empty_gold"]:
+        excluded = ", ".join(f"{f}: {n}" for f, n in sorted(o["excluded_empty_gold"].items()))
+        lines.append(
+            f"- Excluded for having no gold fact to pair against: {excluded}. Family 8 is "
+            "abstention training data, not contrastive training data."
+        )
+    lines += [
+        "",
+        "The three affected families are the same three the Part 3 relevance attack found its",
+        "discard rate on (`results/relevance_attack.md`), reached from the other direction and",
+        "sharing no code but the fact table.",
+        "",
+        "## Verdicts",
+        "",
+    ]
+    for name, ok in result["verdicts"].items():
+        lines.append(f"- {'PASS' if ok else 'FAIL'} — `{name}`")
+    return "\n".join(lines) + "\n"
