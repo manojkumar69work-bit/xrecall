@@ -1,0 +1,47 @@
+{
+  "questions_mined": 554,
+  "excluded_empty_gold": {
+    "unanswerable": 87
+  },
+  "negatives_written": 8864,
+  "pairs_available": 2189,
+  "candidate_depth": 50,
+  "per_question_cap": 16,
+  "min_per_question": 8,
+  "false_negative_rate_batch": 0.0394,
+  "false_negative_rate_pool": 0.0155,
+  "naive_batch_slots": 8864,
+  "naive_false_total": 349,
+  "false_negatives_total": 417,
+  "survivors_total": 26834,
+  "affected_families": [
+    "causal_recall",
+    "near_duplicate",
+    "procedure_lookup"
+  ],
+  "unaffected_families": [
+    "multi_hop_dependency",
+    "policy_constraint",
+    "synthesis",
+    "temporal_change"
+  ],
+  "affected_rate_mean": 0.0879,
+  "affected_rate_min": 0.0542,
+  "affected_rate_max": 0.141,
+  "false_negative_rate_spread": 0.141,
+  "fill_rate": 1.0,
+  "retriever": "hybrid_rrf",
+  "split": "train",
+  "corpus_hash": "ce41d25bfb53a08e5fc0dcd91ab6ab47d7215b610ac3cff3f3704cc522ea5d41",
+  "chunking_hash": "91857ca977d2f1c4aded1fb59fb48a82845b9566aa30dc54dea8d23363d096c0",
+  "chunking": {
+    "structure_aware": true,
+    "size": 256,
+    "overlap": 0.0
+  },
+  "verdicts": {
+    "filter_removed_real_false_negatives": true,
+    "questions_are_deep_enough_to_train_on": true,
+    "affected_families_inside_the_expected_band": false
+  }
+}
