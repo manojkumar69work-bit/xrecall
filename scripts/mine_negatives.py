@@ -90,14 +90,19 @@ Usage
 
 from __future__ import annotations
 
+import argparse
+import csv
+import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from retrieval.index import Index, config_for
 from scripts.attack_relevance import strict_gold
-
+from xrecall_bench import questions
+from xrecall_bench.corpus import Corpus
 
 # Pitfall 7, and it is deliberately not a command-line flag. Negatives must come from the frozen
 # baseline hybrid; mining them from `dense_ft` — the obvious "improvement" once a fine-tune exists,
@@ -487,3 +492,99 @@ def _markdown(result: dict) -> str:
     for name, ok in result["verdicts"].items():
         lines.append(f"- {'PASS' if ok else 'FAIL'} — `{name}`")
     return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("WHAT STEPS")[0])
+    ap.add_argument("--corpus", default="data/corpus")
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--depth", type=int, default=DEPTH)
+    ap.add_argument("--per-question", type=int, default=PER_QUESTION)
+    ap.add_argument("--min-per-question", type=int, default=MIN_PER_QUESTION)
+    ap.add_argument("--out", default="data/negatives.jsonl")
+    ap.add_argument("--results", default="results")
+    ap.add_argument("--limit", type=int,
+                    help="mine only the first N questions; prints, writes nothing")
+    args = ap.parse_args()
+
+    corpus = Corpus(args.corpus)
+    all_qs = questions.generate(corpus, seed=args.seed)
+    qs = questions.split_by_entity_cohort(all_qs, seed=args.seed)[SPLIT]
+    if args.limit:
+        qs = qs[:args.limit]
+
+    print(f"corpus     {args.corpus}  hash {corpus.hash()[:12]}  chunking {corpus.chunking}")
+    print(f"split      {SPLIT}: {len(qs)} questions")
+
+    index = Index(corpus, config_for(MINING_CONFIG, corpus.chunking))
+    print(f"retriever  {MINING_CONFIG} {json.dumps(index.describe(), sort_keys=True)}")
+
+    result = run(corpus, qs, index, depth=args.depth, per_question=args.per_question,
+                 min_per_question=args.min_per_question)
+    print()
+    print(_markdown(result))
+
+    if args.limit:
+        print("--limit set: nothing written.", file=sys.stderr)
+    else:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("w", encoding="utf-8") as fh:
+            for row in result["rows"]:
+                fh.write(json.dumps(row.to_json(), sort_keys=True) + "\n")
+
+        # Provenance sidecar, and it is load-bearing rather than documentation: a chunking change
+        # re-projects every fact's passage ids, so negatives mined under one layout are labels for
+        # a corpus that no longer exists (pitfall 5). train_embed.py asserts these two hashes
+        # against the corpus it loads and refuses to train if they moved.
+        meta_path = out_path.with_suffix(".meta.json")
+        meta_path.write_text(
+            json.dumps({**result["overall"], "verdicts": result["verdicts"]}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        results_dir = Path(args.results)
+        results_dir.mkdir(parents=True, exist_ok=True)
+        csv_path = results_dir / "negatives.csv"
+        with csv_path.open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.DictWriter(fh, fieldnames=CSV_COLUMNS, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(_csv_rows(result))
+        (results_dir / "negatives.md").write_text(_markdown(result), encoding="utf-8")
+        print(f"written    {out_path}, {meta_path}, {csv_path}, {results_dir / 'negatives.md'}")
+
+    failed = [name for name, ok in result["verdicts"].items() if not ok]
+    blocking = [f for f in failed if f != "affected_families_inside_the_expected_band"]
+    if "affected_families_inside_the_expected_band" in failed:
+        lo, hi = EXPECTED_BAND
+        print(
+            f"\nNOTE: the affected families average "
+            f"{result['overall']['affected_rate_mean']:.1%}, outside the {lo:.0%}-{hi:.0%} band the "
+            "spec says to expect.\nThat is a property of how densely this corpus restates facts, "
+            "which the Part 3 attack already\nmeasured and gated — report the number, do not tune "
+            "it.",
+            file=sys.stderr,
+        )
+    if blocking:
+        print(f"\nMINING FAILED: {blocking}", file=sys.stderr)
+        if "filter_removed_real_false_negatives" in blocking:
+            print(
+                "The fact-level filter removed almost nothing, so these negatives are the same "
+                "ones a\nnaive miner would have produced and the project cannot claim provenance "
+                "bought anything.\nCheck that Corpus.relevant_passages is expanding through the "
+                "fact table before training.",
+                file=sys.stderr,
+            )
+        if "questions_are_deep_enough_to_train_on" in blocking:
+            print(
+                f"Too many questions came out under {args.min_per_question} negatives. Raise "
+                "--depth; a training\nset padded with thin questions weights the loss toward "
+                "whichever questions happened to\nretrieve deeply.",
+                file=sys.stderr,
+            )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
