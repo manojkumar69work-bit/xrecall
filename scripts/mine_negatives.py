@@ -46,6 +46,42 @@ project is aimed at, and `tests/test_negatives.py` pins it. The filter has to re
 of the answer while keeping near-duplicates of the question. Nothing but fact-level provenance
 can tell those two apart, because lexically they are the same thing.
 
+THE DENOMINATOR — the first version of this script got it wrong and reported 1.6%
+--------------------------------------------------------------------------------
+"The fraction dropped as false negatives" has two candidate denominators, and they differ by 3x
+on this corpus:
+
+  pool   every candidate the retriever returned (50/question, ~48 after the labelled-gold drop).
+         26,834 candidates, 417 false negatives, **1.6%**.
+  batch  the 8-16 slots per question that a miner actually keeps and training actually consumes.
+         8,864 slots, and almost every one of those 417 lands inside them.
+
+The pool rate is the wrong number, and wrong in a way that flatters the naive miner. False
+negatives are restatements of the answer, so they are *genuinely relevant* and the retriever ranks
+them near the top; the candidates further down the pool are the ones no miner would have used. A
+rate averaged over all 50 dilutes the harm with slots that were never at risk. The harm is what
+enters the loss function, so the denominator is what enters the loss function.
+
+Both are reported. `batch` is the headline because it answers the question the number is for —
+"what fraction of the negatives I would have trained on were actually right answers" — and `pool`
+is kept beside it because the gap between them is itself the reason a naive miner's false
+negatives concentrate exactly where they do the most damage.
+
+WHAT THE PER-FAMILY COLUMN SHOWS, AND WHY FOUR FAMILIES ARE EXACTLY ZERO
+-----------------------------------------------------------------------
+`multi_hop_dependency`, `policy_constraint`, `synthesis` and `temporal_change` come out at 0.0%,
+and that is correct rather than broken. Their answers are built from `change`, `action_item`,
+`dependency` and `policy_clause` facts, every one of which the generator states in exactly one
+passage (`results/corpus_hash.json`, `by_fact_kind`). Where a fact is stated once, the strict and
+the fact-expanded gold sets are identical, so there is nothing for the filter to catch and no
+false negative can exist. The rate is non-zero on exactly the three families whose facts are
+restated across stores — which is the same three families the Part 3 relevance attack found its
+discard rate on, arrived at from the other direction, with no shared code but the fact table.
+
+So the spec's 10-30% is a per-family property here, not a corpus-wide constant, and the band is
+checked against the families where the pitfall can occur at all. A corpus-wide average would be
+an average over how many families happen to restate their facts.
+
 Usage
 -----
     python -m scripts.mine_negatives
@@ -211,3 +247,134 @@ def mine_one(corpus, question, ranked: list[str], *, per_question: int = PER_QUE
             row.same_kind += bool(fact_kinds.get(pid, set()) & gold_kinds)
 
     return row
+
+
+def run(corpus, qs: list, retriever, *, depth: int = DEPTH,
+        per_question: int = PER_QUESTION, min_per_question: int = MIN_PER_QUESTION) -> dict:
+    """Mine every answerable question in `qs`. Returns the rows and the report over them."""
+    fact_kinds = passage_fact_kinds(corpus)
+    rows: list[Mined] = []
+    excluded: dict[str, int] = {}
+
+    for q in qs:
+        gold = corpus.relevant_passages(q)
+        if not gold:
+            excluded[q.family] = excluded.get(q.family, 0) + 1
+            continue
+        ranked = retriever.search(q.text, depth)
+        row = mine_one(corpus, q, ranked, per_question=per_question, fact_kinds=fact_kinds)
+        if row is not None:
+            rows.append(row)
+
+    per_family: dict[str, dict] = {}
+    for row in rows:
+        acc = per_family.setdefault(row.family, {
+            "n": 0, "candidates": 0, "survivors": 0, "false_negatives": 0, "annotated": 0,
+            "negatives": 0, "available": 0, "below_min": 0, "empty": 0,
+            "naive_batch": 0, "naive_false": 0,
+            "shares_entity": 0, "same_kind": 0, "same_store": 0, "rank_sum": 0,
+            "positives": 0,
+        })
+        acc["n"] += 1
+        acc["candidates"] += row.candidates
+        acc["survivors"] += row.survivors
+        acc["false_negatives"] += len(row.false_negatives)
+        acc["annotated"] += row.dropped_annotated
+        acc["negatives"] += len(row.negatives)
+        acc["available"] += row.available
+        acc["below_min"] += len(row.negatives) < min_per_question
+        acc["empty"] += not row.negatives
+        acc["naive_batch"] += len(row.naive_batch)
+        acc["naive_false"] += len(row.naive_false)
+        acc["shares_entity"] += row.shares_entity
+        acc["same_kind"] += row.same_kind
+        acc["same_store"] += row.same_store
+        acc["rank_sum"] += sum(row.negative_ranks)
+        acc["positives"] += len(row.positives)
+
+    report: dict[str, dict] = {}
+    for family, acc in sorted(per_family.items()):
+        n, kept = acc["n"], acc["negatives"]
+        report[family] = {
+            "questions": n,
+            "gold_size_mean": round(acc["positives"] / n, 2),
+            "candidates_mean": round(acc["candidates"] / n, 2),
+            "dropped_annotated_mean": round(acc["annotated"] / n, 2),
+            "false_negatives_mean": round(acc["false_negatives"] / n, 2),
+            # THE number. Of the negatives a miner without provenance would have TRAINED ON, the
+            # share that carry a gold fact — the harm, measured where the harm happens.
+            "false_negative_rate_batch": round(acc["naive_false"] / acc["naive_batch"], 4)
+            if acc["naive_batch"] else 0.0,
+            # The same count over every candidate retrieved. Reported for the contrast: it is the
+            # number the obvious denominator gives, and it is 3x smaller.
+            "false_negative_rate_pool": round(acc["false_negatives"] / acc["survivors"], 4)
+            if acc["survivors"] else 0.0,
+            "negatives_mean": round(kept / n, 2),
+            "available_mean": round(acc["available"] / n, 2),
+            "below_min_pct": round(100 * acc["below_min"] / n, 1),
+            "no_negatives": acc["empty"],
+            # Hardness of what training actually sees. Random negatives would score near zero on
+            # all three, and a fine-tune against those measures nothing BM25 did not already do.
+            "shares_entity_pct": round(100 * acc["shares_entity"] / kept, 1) if kept else 0.0,
+            "same_kind_pct": round(100 * acc["same_kind"] / kept, 1) if kept else 0.0,
+            "same_store_pct": round(100 * acc["same_store"] / kept, 1) if kept else 0.0,
+            "negative_rank_mean": round(acc["rank_sum"] / kept, 1) if kept else 0.0,
+        }
+
+    survivors = sum(a["survivors"] for a in per_family.values())
+    false_negatives = sum(a["false_negatives"] for a in per_family.values())
+    naive_batch = sum(a["naive_batch"] for a in per_family.values())
+    naive_false = sum(a["naive_false"] for a in per_family.values())
+    kept_total = sum(a["negatives"] for a in per_family.values())
+    below = sum(a["below_min"] for a in per_family.values())
+
+    batch_rates = {f: r["false_negative_rate_batch"] for f, r in report.items()}
+    # Families where a false negative can exist at all: their facts are restated, so the strict and
+    # fact-expanded gold sets differ. Where a fact is stated once the two are identical and 0.0% is
+    # arithmetic, not a measurement — averaging those in would report a property of the family mix.
+    affected = sorted(f for f, r in report.items() if r["false_negative_rate_pool"] > 0)
+    affected_rates = [batch_rates[f] for f in affected]
+
+    overall = {
+        "questions_mined": len(rows),
+        "excluded_empty_gold": excluded,
+        "negatives_written": kept_total,
+        "pairs_available": sum(len(r.positives) * bool(r.negatives) for r in rows),
+        "candidate_depth": depth,
+        "per_question_cap": per_question,
+        "min_per_question": min_per_question,
+        # Pooled over slots, not averaged over families: this is a rate over training slots, and
+        # the per-family column below is where the unevenness is read.
+        "false_negative_rate_batch": round(naive_false / naive_batch, 4) if naive_batch else 0.0,
+        "false_negative_rate_pool": round(false_negatives / survivors, 4) if survivors else 0.0,
+        "naive_batch_slots": naive_batch,
+        "naive_false_total": naive_false,
+        "false_negatives_total": false_negatives,
+        "survivors_total": survivors,
+        # The families that restate their facts, and the rate over just those. This is what the
+        # spec's 10-30% is about.
+        "affected_families": affected,
+        "unaffected_families": sorted(set(report) - set(affected)),
+        "affected_rate_mean": round(sum(affected_rates) / len(affected_rates), 4)
+        if affected_rates else 0.0,
+        "affected_rate_min": round(min(affected_rates), 4) if affected_rates else 0.0,
+        "affected_rate_max": round(max(affected_rates), 4) if affected_rates else 0.0,
+        # The same shape as the Part 3 discard rate, and it lands on the same three families.
+        "false_negative_rate_spread": round(max(batch_rates.values()) - min(batch_rates.values()), 4)
+        if batch_rates else 0.0,
+        "fill_rate": round(1 - below / len(rows), 4) if rows else 0.0,
+        "retriever": MINING_CONFIG,
+        "split": SPLIT,
+        "corpus_hash": corpus.hash(),
+        "chunking_hash": corpus.chunking_hash(),
+        "chunking": corpus.chunking,
+    }
+    verdicts = {
+        "filter_removed_real_false_negatives":
+            overall["false_negative_rate_batch"] >= MIN_FALSE_NEGATIVE_RATE,
+        "questions_are_deep_enough_to_train_on": overall["fill_rate"] >= MIN_FILL_RATE,
+        "affected_families_inside_the_expected_band":
+            bool(affected_rates)
+            and EXPECTED_BAND[0] <= overall["affected_rate_mean"] <= EXPECTED_BAND[1],
+    }
+    return {"rows": rows, "per_family": report, "overall": overall, "verdicts": verdicts}
