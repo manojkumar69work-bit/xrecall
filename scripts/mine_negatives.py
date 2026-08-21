@@ -378,3 +378,41 @@ def run(corpus, qs: list, retriever, *, depth: int = DEPTH,
             and EXPECTED_BAND[0] <= overall["affected_rate_mean"] <= EXPECTED_BAND[1],
     }
     return {"rows": rows, "per_family": report, "overall": overall, "verdicts": verdicts}
+
+
+CSV_COLUMNS = (
+    "split", "family", "questions", "gold_size_mean",
+    "candidates_mean", "dropped_annotated_mean", "false_negatives_mean",
+    "false_negative_rate_batch", "false_negative_rate_pool",
+    "negatives_mean", "available_mean", "below_min_pct", "no_negatives",
+    "shares_entity_pct", "same_kind_pct", "same_store_pct", "negative_rank_mean",
+    "retriever", "candidate_depth", "per_question_cap",
+    "corpus_hash", "chunking_hash",
+)
+
+
+def _csv_rows(result: dict) -> list[dict]:
+    o = result["overall"]
+    shared = {
+        "split": SPLIT,
+        "retriever": o["retriever"],
+        "candidate_depth": o["candidate_depth"],
+        "per_question_cap": o["per_question_cap"],
+        "corpus_hash": o["corpus_hash"],
+        "chunking_hash": o["chunking_hash"],
+    }
+    rows = [{**shared, "family": family, **row} for family, row in result["per_family"].items()]
+    rows.append({
+        **shared,
+        "family": "pooled",
+        "questions": o["questions_mined"],
+        "false_negative_rate_batch": o["false_negative_rate_batch"],
+        "false_negative_rate_pool": o["false_negative_rate_pool"],
+    })
+    rows.append({
+        **shared,
+        "family": "affected_mean",
+        "questions": len(o["affected_families"]),
+        "false_negative_rate_batch": o["affected_rate_mean"],
+    })
+    return rows
