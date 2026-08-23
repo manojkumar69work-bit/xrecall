@@ -1,4 +1,4 @@
-.PHONY: install test corpus chunking attack baseline mine train-embed judgments distill-rerank eval bench bridge clean
+.PHONY: install test corpus chunking attack baseline mine ood train-embed judgments distill-rerank eval bench bridge clean
 
 install:
 	pip install -e ".[retrieval,train,distill,dev]"
@@ -35,6 +35,11 @@ mine:
 # Part 5 — contrastive fine-tune; watch dev nDCG per epoch, not loss
 train-embed:
 	python -m scripts.train_embed
+
+# Public BEIR sets for the forgetting check (Part 5) and the transfer check (Part 10). Downloads
+# into data/ood/, which is gitignored — data/ood/*/meta.json records which version was fetched.
+ood:
+	python -m scripts.fetch_ood scifact
 
 # Part 6 — teacher listwise judgments (runs the gold-agreement check on 100 queries first)
 judgments:

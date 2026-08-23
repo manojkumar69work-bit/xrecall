@@ -10,6 +10,10 @@ data/corpus/*
 !data/corpus/.gitkeep
 data/*.jsonl
 
+# Public BEIR sets for the out-of-domain checks — downloads, not project data.
+# scripts/fetch_ood.py re-materializes them; data/ood/*/meta.json records which version.
+data/ood/
+
 # Indexes and model artifacts
 indexes/
 checkpoints/
