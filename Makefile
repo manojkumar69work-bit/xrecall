@@ -1,4 +1,4 @@
-.PHONY: install test corpus chunking attack baseline mine ood train-embed judgments distill-rerank eval bench bridge clean
+.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle judgments distill-rerank eval bench bridge clean
 
 install:
 	pip install -e ".[retrieval,train,distill,dev]"
@@ -32,9 +32,18 @@ baseline:
 mine:
 	python -m scripts.mine_negatives
 
-# Part 5 — contrastive fine-tune; watch dev nDCG per epoch, not loss
+# Part 5 — contrastive fine-tune; watch dev nDCG per epoch, not loss. Sweeps batch size (in-batch
+# negatives make it a difficulty knob), scores every epoch through eval/run_eval.py, promotes the
+# dev winner to the path `dense_ft` reads, and checks for catastrophic forgetting on `make ood`.
 train-embed:
 	python -m scripts.train_embed
+
+# Same sweep, duty-cycled: --throttle idles a fraction of each step and --cooldown rests between
+# epochs, so a laptop stops heat-soaking into a clock-throttle that would make the late legs of the
+# sweep slow for reasons unrelated to batch size. Identical batches, seed and gradients; ~1.5x
+# wall-clock. Every finished epoch is journalled either way, so a killed run resumes where it died.
+train-embed-gentle:
+	python -m scripts.train_embed --gentle
 
 # Public BEIR sets for the forgetting check (Part 5) and the transfer check (Part 10). Downloads
 # into data/ood/, which is gitignored — data/ood/*/meta.json records which version was fetched.
