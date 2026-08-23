@@ -1,7 +1,7 @@
 .PHONY: install test corpus chunking attack baseline mine train-embed judgments distill-rerank eval bench bridge clean
 
 install:
-	pip install -e ".[retrieval,distill,dev]"
+	pip install -e ".[retrieval,train,distill,dev]"
 
 test:
 	pytest -q

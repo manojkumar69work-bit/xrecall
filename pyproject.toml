@@ -30,6 +30,14 @@ retrieval = [
   "numpy",
   "pandas",
 ]
+# Training the bi-encoder (Part 5). Separate from `retrieval` because scoring a checkpoint needs
+# sentence-transformers and nothing else: `datasets` and `accelerate` are pulled in only because
+# sentence-transformers routes training through the HuggingFace Trainer, and someone who only wants
+# to run the leaderboard against their own retriever should not have to install them.
+train = [
+  "datasets",
+  "accelerate>=1.1.0",
+]
 # Teacher judgments for the distilled reranker (Part 6).
 distill = [
   "anthropic>=0.40",
