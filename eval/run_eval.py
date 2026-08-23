@@ -78,9 +78,22 @@ CSV_COLUMNS = (
 )
 
 
-def evaluate(corpus, qs, config_name: str, *, k: int = 20) -> tuple[dict, dict]:
-    """Score one named config. Returns (leaderboard results, retriever description)."""
-    index = Index(corpus, config_for(config_name, corpus.chunking))
+def evaluate(corpus, qs, config_name: str, *, k: int = 20, embed_model: str | None = None,
+             cache_dir: str | None = None) -> tuple[dict, dict]:
+    """Score one named config. Returns (leaderboard results, retriever description).
+
+    `embed_model` overrides the checkpoint the config would resolve on its own. It exists for one
+    caller — the Part 5 training script, scoring each epoch's checkpoint as it is written — and it
+    is the reason that script has no nDCG of its own. A training curve computed by the trainer and
+    a table computed here would eventually disagree, with no way to tell which was right.
+
+    `cache_dir` moves the vector cache. Per-epoch checkpoints are scored once and never again, and
+    their embeddings would otherwise pile up next to the ones the reported rows are scored from.
+    """
+    config = config_for(config_name, corpus.chunking, embed_model=embed_model)
+    if cache_dir is not None:
+        config.cache_dir = cache_dir
+    index = Index(corpus, config)
     return leaderboard.score(index, corpus, qs, k=k), index.describe()
 
 
@@ -94,6 +107,9 @@ def main() -> int:
                     help="the cumulative ablation (needs components that do not exist yet)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--k", type=int, default=20)
+    ap.add_argument("--embed-model",
+                    help="override the checkpoint the dense configs resolve on their own — for "
+                         "scoring one epoch of the Part 5 fine-tune")
     ap.add_argument("--results", default="results")
     ap.add_argument("--out", help="csv filename inside --results (default baselines.csv)")
     ap.add_argument("--retrieval-only", action="store_true",
@@ -102,11 +118,12 @@ def main() -> int:
 
     if args.ablation:
         print(
-            "--ablation is the cumulative table and it needs every component: the Part 5\n"
-            "fine-tune, the Part 6 reranker, graph traversal and decomposition. None exist yet.\n"
-            "Emitting the three baseline rows under the name `ablation.csv` would put a table in\n"
-            "results/ that claims to be the project's headline result while missing four of its\n"
-            "seven rows. Run --configs bm25,dense_base,hybrid_rrf for now.",
+            "--ablation is the cumulative table and it needs every component. The Part 5\n"
+            "fine-tune now exists (dense_ft, hybrid_rrf_ft); the Part 6 reranker, graph traversal\n"
+            "and decomposition do not. Emitting five rows under the name `ablation.csv` would put\n"
+            "a table in results/ that claims to be the project's headline result while missing\n"
+            "three of its seven rows. Run\n"
+            "--configs bm25,dense_base,hybrid_rrf,dense_ft,hybrid_rrf_ft for now.",
             file=sys.stderr,
         )
         return 2
@@ -142,7 +159,7 @@ def main() -> int:
     rows: list[dict] = []
     scored: dict[str, dict] = {}
     for name in config_names:
-        results, described = evaluate(corpus, qs, name, k=args.k)
+        results, described = evaluate(corpus, qs, name, k=args.k, embed_model=args.embed_model)
         scored[name] = results
         print()
         print(f"── {name} ── {json.dumps(described, sort_keys=True)}")
