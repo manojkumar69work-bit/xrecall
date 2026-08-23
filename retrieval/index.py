@@ -55,6 +55,14 @@ CANDIDATE_DEPTH = 200
 # chunking table says so rather than omitting the row.
 BASE_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 
+# Where the Part 5 fine-tune writes its winning checkpoint. `dense_ft` and `hybrid_rrf_ft` are
+# `dense_base` and `hybrid_rrf` with this path swapped in for BASE_EMBED_MODEL and nothing else
+# changed — same component class, same cosine scoring, same fusion, same candidate depth — so the
+# delta between those rows is the fine-tune (pitfall 15). It is a local directory rather than a hub
+# id on purpose: the row has to name a checkpoint that exists on this machine and was produced by
+# this repo's training script, not one that could be re-pulled and quietly differ.
+FT_EMBED_MODEL = "checkpoints/bge-small-en-v1.5-ft"
+
 # bge asks for an instruction prefix on the QUERY side only — passages are embedded bare. Skipping
 # it costs a few points of nDCG, and applying it to passages too costs more; either mistake would
 # land inside the `dense_base` row and be read as the model being weak on this corpus. Keyed by
@@ -137,13 +145,44 @@ def config_for(name: str, chunking: dict, *, embed_model: str | None = None) -> 
         return IndexConfig(chunking, embed_model=model, use_bm25=False, use_dense=True)
     if name == "hybrid_rrf":
         return IndexConfig(chunking, embed_model=model, use_bm25=True, use_dense=True)
+    if name in ("dense_ft", "hybrid_rrf_ft"):
+        checkpoint = embed_model or FT_EMBED_MODEL
+        _assert_fine_tune_is_real(name, checkpoint)
+        return IndexConfig(chunking, embed_model=checkpoint,
+                           use_bm25=(name == "hybrid_rrf_ft"), use_dense=True)
     raise NotImplementedError(
         f"config {name!r} is a later part of the ablation and its component does not exist yet: "
-        "dense_ft/hybrid_rrf_ft need the Part 5 fine-tune, plus_rerank needs the Part 6 "
-        "cross-encoder, plus_graph needs graph.traversal_augmented, plus_decompose needs "
-        "retrieval/decompose.py. Returning a silently-degraded config here would put a row in the "
-        "ablation table that claims a component ran when it did not."
+        "plus_rerank needs the Part 6 cross-encoder, plus_graph needs "
+        "graph.traversal_augmented, plus_decompose needs retrieval/decompose.py. Returning a "
+        "silently-degraded config here would put a row in the ablation table that claims a "
+        "component ran when it did not."
     )
+
+
+def _assert_fine_tune_is_real(name: str, checkpoint: str) -> None:
+    """A `*_ft` row must be scored against a checkpoint that was actually trained.
+
+    Both failures this guards are silent and both produce a plausible number. Falling back to
+    BASE_EMBED_MODEL when the checkpoint is missing would emit a `dense_ft` row identical to
+    `dense_base` and read as "fine-tuning did nothing" — the most expensive wrong conclusion
+    available in this project, because it is also a result someone might believe. Accepting the
+    base checkpoint under an `_ft` name does the same thing on purpose.
+
+    So: no fallback, no default-to-base, and the error says which command produces the file.
+    """
+    if checkpoint == BASE_EMBED_MODEL:
+        raise ValueError(
+            f"config {name!r} was handed the base checkpoint {checkpoint!r}. That row would be "
+            f"identical to dense_base while claiming to measure the fine-tune. Pass the trained "
+            f"checkpoint, or score dense_base if that is what you meant."
+        )
+    if not Path(checkpoint).is_dir():
+        raise FileNotFoundError(
+            f"config {name!r} needs the Part 5 fine-tune at {checkpoint!r} and there is no such "
+            "directory. Run `make train-embed` (or pass --embed-model to score a specific epoch). "
+            "This is deliberately not a fallback to the base checkpoint: that would put a row in "
+            "the ablation table claiming a fine-tune ran when none did."
+        )
 
 
 class Index:

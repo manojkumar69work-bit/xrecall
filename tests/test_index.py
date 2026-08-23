@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 
 from retrieval.index import (
+    BASE_EMBED_MODEL,
     CONFIGS,
     RRF_K,
     Index,
@@ -112,10 +113,28 @@ def test_a_config_with_no_components_is_refused(corpus):
 def test_unbuilt_ablation_rows_raise_rather_than_degrade(corpus):
     """`plus_rerank` with no reranker must not silently return the hybrid. A row in the table that
     claims a component ran when it did not is worse than a missing row."""
-    for name in ("dense_ft", "hybrid_rrf_ft", "plus_rerank", "plus_graph", "plus_decompose"):
+    for name in ("plus_rerank", "plus_graph", "plus_decompose"):
         assert name in CONFIGS
         with pytest.raises(NotImplementedError):
             config_for(name, corpus.chunking)
+
+
+def test_the_fine_tuned_rows_never_fall_back_to_the_base_checkpoint(corpus):
+    """Part 5 built `dense_ft` and `hybrid_rrf_ft`, so the guard on them moves rather than lifts:
+    they must resolve a trained checkpoint or refuse, and the one thing they may never do is quietly
+    resolve the base one — that row would be `dense_base` under another name, and it would read as
+    "fine-tuning did nothing".
+
+    Whether a checkpoint exists on this machine is not this test's business. Both outcomes are
+    legal and both are asserted; only the silent third one is a bug.
+    """
+    for name in ("dense_ft", "hybrid_rrf_ft"):
+        assert name in CONFIGS
+        try:
+            config = config_for(name, corpus.chunking)
+        except FileNotFoundError:
+            continue                      # no fine-tune here — the other correct answer
+        assert config.embed_model != BASE_EMBED_MODEL
 
 
 def test_graph_config_is_routed_through_the_index(corpus):
