@@ -1,4 +1,4 @@
-.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle judgments distill-rerank eval bench bridge clean
+.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle graph graph-sweep judgments distill-rerank eval bench bridge clean
 
 install:
 	pip install -e ".[retrieval,train,distill,dev]"
@@ -49,6 +49,22 @@ train-embed-gentle:
 # into data/ood/, which is gitignored — data/ood/*/meta.json records which version was fetched.
 ood:
 	python -m scripts.fetch_ood scifact
+
+# Part 7 — graph traversal against its own baseline, on dev. NOT an ablation row: the cumulative
+# `plus_graph` sits on top of the reranker, so this pair is what isolates the component. Prints the
+# per-family delta and the graph gate — traversal must move multi_hop_dependency and
+# temporal_change and leave the rest flat; if it moves most of them, the restriction is leaking.
+graph:
+	python -m eval.run_eval --configs hybrid_rrf,hybrid_rrf_graph --split dev --retrieval-only \
+		--out graph_diagnostic.csv
+
+# Part 7 — the sweep that decides what to CALL the graph row. hops=0 restricts to the question's
+# entities without walking anything, so it is a pure structured entity filter; every hops>0 row is
+# that filter plus traversal. If the hops=0 row carries the whole gain, the honest name for this
+# component is "entity filtering" and the README says so instead of "graph traversal".
+graph-sweep:
+	python -m eval.run_eval --configs hybrid_rrf,hybrid_rrf_graph --split dev --retrieval-only \
+		--graph-sweep --out graph_sweep.csv
 
 # Part 6 — teacher listwise judgments (runs the gold-agreement check on 100 queries first)
 judgments:
