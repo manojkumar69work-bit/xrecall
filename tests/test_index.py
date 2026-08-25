@@ -16,16 +16,20 @@ import pytest
 
 from retrieval.index import (
     BASE_EMBED_MODEL,
+    CANDIDATE_DEPTH,
     CONFIGS,
+    DIAGNOSTIC_CONFIGS,
     RRF_K,
     Index,
     IndexConfig,
+    _top_indices,
     config_for,
     query_prefix,
     rrf,
     tokenize,
     weighted_sum_fusion,
 )
+from xrecall_bench import graph
 
 pytest.importorskip("rank_bm25", reason="BM25 needs the retrieval extra")
 
@@ -137,10 +141,101 @@ def test_the_fine_tuned_rows_never_fall_back_to_the_base_checkpoint(corpus):
         assert config.embed_model != BASE_EMBED_MODEL
 
 
-def test_graph_config_is_routed_through_the_index(corpus):
-    with pytest.raises(NotImplementedError, match="traversal_augmented"):
+def test_plus_graph_is_still_refused_even_though_the_graph_works(corpus):
+    """The component exists; the cumulative row does not. `plus_graph` sits on top of the Part 6
+    reranker, so resolving it today would score the graph against a baseline no row of the
+    finished table contains — and it would be the only row of the ablation whose meaning changed
+    once the reranker landed. The error says which config to run instead."""
+    with pytest.raises(NotImplementedError, match="hybrid_rrf_graph"):
+        config_for("plus_graph", corpus.chunking)
+    assert "hybrid_rrf_graph" in DIAGNOSTIC_CONFIGS
+    assert "hybrid_rrf_graph" not in CONFIGS      # never an ablation row
+
+
+def test_a_graph_with_nothing_to_rank_is_refused(corpus):
+    """The graph scores nothing — it restricts the pool the other components rank. Enabled alone
+    it would retrieve an unordered set, and `components()` listing "graph" would make that look
+    like a configuration rather than a mistake."""
+    with pytest.raises(ValueError, match="nothing to rank"):
         Index(corpus, IndexConfig(chunking=corpus.chunking, embed_model=None,
-                                  use_dense=False, use_graph=True))
+                                  use_bm25=False, use_dense=False, use_graph=True))
+
+
+def test_the_graph_only_adds_passages_it_could_legitimately_reach(corpus):
+    """The invariant that makes the graph row interpretable: everything the restriction pulls in
+    is either linked to an entity the traversal actually reached, or linked to no entity at all.
+    A passage arriving from outside both sets would mean the "restriction" is admitting the corpus
+    through some other door, and every per-family delta in the table would be uninterpretable.
+
+    Asserted at candidate depth rather than at k. On this query the fused top-50 is byte-identical
+    to the flat one — both runs agree about notify-api's own postmortems — and the restriction only
+    changes who survives further down. Which is worth knowing on its own: "the graph reordered the
+    head" is an assumption, not an observation.
+    """
+    query = "We need to take notify-api down for maintenance. Which tier-1 services would be affected?"
+    shared = {"chunking": corpus.chunking, "embed_model": None, "use_dense": False}
+    flat = Index(corpus, IndexConfig(**shared))
+    graphed = Index(corpus, IndexConfig(**shared, use_graph=True))
+
+    passage_index = graph.build_passage_index(
+        {pid: p.entity_ids for pid, p in corpus.passages.items()}
+    )
+    traversal = graph.traversal_augmented(corpus.catalog, query, passage_index)
+    assert traversal.seeds == ("notify-api",) and traversal.reached, "nothing traversed to test"
+
+    deep_flat = flat.search(query, CANDIDATE_DEPTH)
+    deep_graphed = graphed.search(query, CANDIDATE_DEPTH)
+    assert deep_graphed != deep_flat, "the graph changed nothing at all"
+    added = set(deep_graphed) - set(deep_flat)
+    assert added, "the graph surfaced nothing new even at candidate depth"
+    for passage_id in added:
+        linked = set(corpus.passages[passage_id].entity_ids)
+        assert not linked or linked & set(traversal.entities)
+
+
+def test_a_restricted_ranking_can_surface_a_row_the_flat_ranking_buried(corpus):
+    """Why the pool is re-retrieved rather than filtered. Row 3 here is the worst-scoring row in
+    the corpus, so no filter over a flat top-k could ever return it — restricted ranking puts it
+    first. That recovery is the graph's entire job: a two-hop service card the flat run buried at
+    rank 800 is exactly the passage a filter cannot reach.
+
+    Tested on `_top_indices` directly, private though it is, because this is the one claim in the
+    graph row that is about the truncation step and nothing else.
+    """
+    scores = [9.0, 8.0, 7.0, 0.5]
+    assert [row for row, _ in _top_indices(scores, 3)] == [0, 1, 2]
+    assert [row for row, _ in _top_indices(scores, 3, restrict={3})] == [3]
+    # ...and within the pool the order is still the flat order, not a re-scoring.
+    assert [row for row, _ in _top_indices(scores, 3, restrict={1, 3})] == [1, 3]
+
+
+def test_the_graph_is_an_exact_no_op_when_the_question_names_no_service(corpus):
+    """The no-op has to be exact, not approximate. A graph config that reshuffled the policy and
+    family-8 questions would move families the component cannot possibly help, which is the same
+    signal the leak check fires on — the gate has to be able to trust that a delta there is real."""
+    query = "what does the change freeze policy require before an exception is approved?"
+    shared = {"chunking": corpus.chunking, "embed_model": None, "use_dense": False}
+    flat = Index(corpus, IndexConfig(**shared))
+    graphed = Index(corpus, IndexConfig(**shared, use_graph=True))
+    assert graphed.search(query, 20) == flat.search(query, 20)
+    assert graphed.describe()["graph_fired_rate"] == 0.0
+
+
+def test_describe_reports_whether_the_restriction_fired_and_how_much_it_restricted(corpus):
+    """Two graph rows can look identical and mean opposite things — one where the restriction
+    almost never fired, one where it fired on every query and kept 90% of the corpus. The row has
+    to carry both numbers or it cannot be read a month later."""
+    idx = Index(corpus, IndexConfig(chunking=corpus.chunking, embed_model=None,
+                                    use_dense=False, use_graph=True))
+    for query in ("notify-api queue backlog", "what does the change freeze policy require?"):
+        idx.search(query, 20)
+    described = idx.describe()
+    assert described["components"] == ["bm25", "graph"]
+    assert described["graph_queries"] == 2
+    assert described["graph_fired_rate"] == 0.5
+    assert 0.0 < described["graph_pool_fraction_mean"] < 1.0
+    assert described["graph_hops"] == graph.DEFAULT_HOPS
+    assert described["graph_direction"] == graph.BOTH_DIRECTIONS
 
 
 # ── BM25 through the real harness ─────────────────────────────────────────────────────────

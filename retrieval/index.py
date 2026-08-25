@@ -14,6 +14,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from xrecall_bench import graph
+
 CONFIGS = (
     "bm25",
     "dense_base",        # off-the-shelf checkpoint — the SAME base as the fine-tune (pitfall 15)
@@ -23,6 +25,19 @@ CONFIGS = (
     "plus_rerank",
     "plus_graph",
     "plus_decompose",
+)
+
+# Not ablation rows. The ladder measures each component ON TOP OF everything below it, which is
+# the number that matters and also the number that cannot isolate anything: `plus_graph` will
+# differ from `plus_rerank` by the graph AND by whatever the reranker left for the graph to find.
+# These names run one component against its own immediate baseline instead, so the falsification
+# test the graph layer exists to survive — it must move `multi_hop_dependency` and
+# `temporal_change` and leave the other families flat, or it is leaking — has a clean pair to
+# compare. They are kept in a separate tuple so nothing can put one in `results/ablation.csv` and
+# have it read as a cumulative row.
+DIAGNOSTIC_CONFIGS = (
+    "hybrid_rrf_graph",
+    "hybrid_rrf_ft_graph",
 )
 
 # RRF is not parameter-free, and saying so is the point. k=60 is conventional: small k weights
@@ -115,6 +130,13 @@ class IndexConfig:
     use_bm25: bool = True
     use_dense: bool = True
     use_graph: bool = False
+    # Graph knobs. Query-time configuration, never read off the question: see
+    # `graph.traversal_augmented` for why `Question.hops` and `Question.entity_ids` are the answer
+    # key. Two hops because the corpus is built so that a two-hop answer differs from the one-hop
+    # answer (`test_every_cohort_has_genuine_two_hop_questions`), and one hop would make the
+    # graph row a measurement of nothing.
+    graph_hops: int = graph.DEFAULT_HOPS
+    graph_direction: str = graph.BOTH_DIRECTIONS
     rrf_k: int = RRF_K
     # Where dense vectors are cached. Keyed by checkpoint + corpus hash + chunking hash, so a
     # corpus regeneration or a chunk-size change can never be scored against stale vectors.
@@ -136,8 +158,11 @@ def config_for(name: str, chunking: dict, *, embed_model: str | None = None) -> 
     """The named configs of the ablation, in one place, so `--configs bm25,dense_base,hybrid_rrf`
     on the command line and the `--ablation` sequence cannot drift apart.
     """
-    if name not in CONFIGS:
-        raise ValueError(f"unknown config {name!r}; known: {', '.join(CONFIGS)}")
+    if name not in CONFIGS and name not in DIAGNOSTIC_CONFIGS:
+        raise ValueError(
+            f"unknown config {name!r}; ablation rows: {', '.join(CONFIGS)}; "
+            f"diagnostics: {', '.join(DIAGNOSTIC_CONFIGS)}"
+        )
     model = embed_model or BASE_EMBED_MODEL
     if name == "bm25":
         return IndexConfig(chunking, embed_model=None, use_bm25=True, use_dense=False)
@@ -150,12 +175,23 @@ def config_for(name: str, chunking: dict, *, embed_model: str | None = None) -> 
         _assert_fine_tune_is_real(name, checkpoint)
         return IndexConfig(chunking, embed_model=checkpoint,
                            use_bm25=(name == "hybrid_rrf_ft"), use_dense=True)
+    if name == "hybrid_rrf_graph":
+        return IndexConfig(chunking, embed_model=model, use_bm25=True, use_dense=True,
+                           use_graph=True)
+    if name == "hybrid_rrf_ft_graph":
+        checkpoint = embed_model or FT_EMBED_MODEL
+        _assert_fine_tune_is_real(name, checkpoint)
+        return IndexConfig(chunking, embed_model=checkpoint, use_bm25=True, use_dense=True,
+                           use_graph=True)
     raise NotImplementedError(
         f"config {name!r} is a later part of the ablation and its component does not exist yet: "
-        "plus_rerank needs the Part 6 cross-encoder, plus_graph needs "
-        "graph.traversal_augmented, plus_decompose needs retrieval/decompose.py. Returning a "
-        "silently-degraded config here would put a row in the ablation table that claims a "
-        "component ran when it did not."
+        "plus_rerank needs the Part 6 cross-encoder, plus_decompose needs "
+        "retrieval/decompose.py. Returning a silently-degraded config here would put a row in the "
+        "ablation table that claims a component ran when it did not.\n"
+        "`plus_graph` is the exception worth spelling out: graph.traversal_augmented now exists "
+        "and runs, but the CUMULATIVE row sits on top of the reranker, so scoring it today would "
+        "measure the graph against a baseline the finished table will not contain. Score "
+        "`hybrid_rrf_graph` instead — that is what DIAGNOSTIC_CONFIGS is for."
     )
 
 
@@ -193,10 +229,10 @@ class Index:
         self.config = config
         if not config.components():
             raise ValueError("an Index with no components enabled retrieves nothing")
-        if config.use_graph:
-            raise NotImplementedError(
-                "use_graph needs graph.traversal_augmented (Part 7). It is deliberately routed "
-                "through this class rather than around it — see that function's docstring."
+        if config.use_graph and not (config.use_bm25 or config.use_dense):
+            raise ValueError(
+                "use_graph restricts the pool the other components rank; it scores nothing itself, "
+                "so on its own it has nothing to rank with. Enable bm25 or dense."
             )
         # The corpus chunks itself at load time, so a config claiming a different chunking than the
         # passages were actually built with would mislabel every row it produces.
@@ -209,6 +245,11 @@ class Index:
         self.passage_ids: list[str] = sorted(corpus.passages)
         self.texts: list[str] = [corpus.passages[pid].text for pid in self.passage_ids]
 
+        self._graph = (
+            _GraphComponent(corpus, self.passage_ids,
+                            hops=config.graph_hops, direction=config.graph_direction)
+            if config.use_graph else None
+        )
         self._bm25 = _BM25Component(self.texts) if config.use_bm25 else None
         self._dense = None
         if config.use_dense:
@@ -271,20 +312,49 @@ class Index:
     def search_scored(self, query: str, k: int) -> list[tuple[str, float]]:
         """Same path as `search`, keeping the fused score. Part 6's reranker and the abstention
         threshold both need a score, and they must not get it from a second code path.
+
+        With the graph enabled this runs the SAME components twice over one score vector — once
+        over the whole corpus, once restricted to the traversed pool — and fuses the two runs by
+        the same RRF. Scoring once and slicing twice is not an optimization detail: if the
+        restricted run recomputed its own scores, the graph row would be one query encode and one
+        BM25 pass more expensive than the row above it in the table, and part of the p95 the
+        latency sweep attributes to the graph would be arithmetic nobody needed.
         """
-        per_component = self._component_rankings(query)
-        if len(per_component) == 1:
-            return per_component[0][:k]
-        fused = rrf([[pid for pid, _ in ranking] for ranking in per_component], k=self.config.rrf_k)
+        scored = [(component, component.scores(query)) for component in self._retrievers()]
+        flat = self._fuse([self._rank(c, s) for c, s in scored])
+        if self._graph is None:
+            return flat[:k]
+
+        rows = self._graph.rows_for(query)
+        if not rows:
+            # The question named no service, so there is nothing to traverse. The flat run,
+            # unchanged, is the answer — and RRF over one ranking preserves its order exactly, so
+            # returning it here rather than fusing it with an empty list is the same result by a
+            # shorter road. Treating the empty pool as an empty candidate list instead would make
+            # the graph config retrieve NOTHING on every policy question.
+            return flat[:k]
+
+        restricted = self._fuse([self._rank(c, s, restrict=rows) for c, s in scored])
+        # Union, not replacement. Restriction alone throws away everything the graph did not
+        # reach, which is most of the corpus and — for the policy clause a family-3 question also
+        # needs, which names no service at all — sometimes part of the answer.
+        fused = rrf([[pid for pid, _ in flat], [pid for pid, _ in restricted]],
+                    k=self.config.rrf_k)
         return fused[:k]
 
-    def _component_rankings(self, query: str) -> list[list[tuple[str, float]]]:
-        rankings: list[list[tuple[str, float]]] = []
-        if self._bm25 is not None:
-            rankings.append(self._to_ids(self._bm25.top(query, CANDIDATE_DEPTH)))
-        if self._dense is not None:
-            rankings.append(self._to_ids(self._dense.top(query, CANDIDATE_DEPTH)))
-        return rankings
+    def _retrievers(self) -> list:
+        """The components that actually score, in a fixed order. The graph is not one of them."""
+        return [c for c in (self._bm25, self._dense) if c is not None]
+
+    def _rank(self, component, scores, *, restrict: set[int] | None = None):
+        return self._to_ids(
+            _top_indices(scores, CANDIDATE_DEPTH, floor=component.floor, restrict=restrict)
+        )
+
+    def _fuse(self, rankings: list[list[tuple[str, float]]]) -> list[tuple[str, float]]:
+        if len(rankings) == 1:
+            return rankings[0]
+        return rrf([[pid for pid, _ in ranking] for ranking in rankings], k=self.config.rrf_k)
 
     def _to_ids(self, scored: list[tuple[int, float]]) -> list[tuple[str, float]]:
         return [(self.passage_ids[i], score) for i, score in scored]
@@ -300,17 +370,88 @@ class Index:
             "chunking": dict(self.config.chunking),
             "query_prefix": bool(self._dense and self._dense.query_prefix),
             **(self._dense.audit if self._dense else {}),
+            # Called after the run in eval/run_eval.evaluate, so the graph counters describe the
+            # queries that produced the row rather than an empty index.
+            **(self._graph.stats() if self._graph else {}),
         }
 
 
 # --------------------------------------------------------------------------------------
-# Components. Each returns (row_index, score) pairs, deepest-first, and nothing else.
+# Components. Each exposes `scores(query)` — one score per passage row, in row order — and a
+# `floor` below which a score means "no match at all". Ranking and truncation are NOT theirs:
+# `_top_indices` does that for every component identically, which is what makes the tie-break
+# and the candidate depth impossible to get differently right in two places. Returning scores
+# rather than a ranking is also what lets the graph restriction re-rank the same vector instead
+# of paying for a second pass.
 # --------------------------------------------------------------------------------------
+
+class _GraphComponent:
+    """The graph layer, wired in as a restriction on the candidate pool.
+
+    It scores nothing. It decides which rows the real components are allowed to rank, they rank
+    that pool with the same BM25 and the same query encoder, and `Index.search_scored` fuses the
+    result with the flat run. That is the whole reason `use_graph` is a flag on `Index` rather
+    than a wrapper around it: a graph row with its own retrieval path would put a second harness
+    in the ablation table, and the difference between two rows would stop being the component.
+    """
+
+    def __init__(self, corpus, passage_ids: list[str], *, hops: int, direction: str):
+        self.catalog = corpus.catalog
+        self.hops = hops
+        self.direction = direction
+        self._row_of = {pid: row for row, pid in enumerate(passage_ids)}
+        # The entity links were resolved once, by the corpus, with the same `link_entities` this
+        # class resolves questions with. Re-linking the passages here would let the pool be built
+        # from a different notion of "mentions" than the one the corpus recorded.
+        self._passage_index = graph.build_passage_index(
+            {pid: passage.entity_ids for pid, passage in corpus.passages.items()}
+        )
+        # Accumulated across the run and reported through `Index.describe()`. Two numbers decide
+        # whether the graph row can be read at all: how often the restriction FIRED (a question
+        # naming no service is a no-op, and a row where that was most of the split is a row about
+        # a component that mostly did not run), and how much it actually RESTRICTED (a pool that
+        # is 90% of the corpus is not a filter, and a graph row that neither helps nor hurts
+        # because it restricted nothing should say so rather than read as "the graph does not
+        # work here").
+        self.queries = 0
+        self.queries_with_entities = 0
+        self._seeds = 0
+        self._reached = 0
+        self._pool_fraction = 0.0
+
+    def rows_for(self, query: str) -> set[int]:
+        traversal = graph.traversal_augmented(
+            self.catalog, query, self._passage_index,
+            hops=self.hops, direction=self.direction,
+        )
+        rows = {self._row_of[pid] for pid in traversal.passage_ids}
+        self.queries += 1
+        self.queries_with_entities += bool(traversal.seeds)
+        self._seeds += len(traversal.seeds)
+        self._reached += len(traversal.reached)
+        self._pool_fraction += len(rows) / len(self._row_of)
+        return rows
+
+    def stats(self) -> dict:
+        per_query = self.queries or 1
+        return {
+            "graph_hops": self.hops,
+            "graph_direction": self.direction,
+            "graph_queries": self.queries,
+            "graph_fired_rate": round(self.queries_with_entities / per_query, 4),
+            "graph_seeds_mean": round(self._seeds / per_query, 3),
+            "graph_reached_mean": round(self._reached / per_query, 3),
+            "graph_pool_fraction_mean": round(self._pool_fraction / per_query, 4),
+        }
+
 
 class _BM25Component:
     """Okapi BM25 over `tokenize`. k1/b left at rank_bm25's defaults (1.5 / 0.75) — reported
     rather than tuned, because a lexical baseline tuned on this corpus stops being a baseline.
     """
+
+    # A zero BM25 score means the query and the passage share no term at all. See `_top_indices`.
+    floor: float | None = 0.0
 
     def __init__(self, texts: list[str]):
         from rank_bm25 import BM25Okapi
@@ -319,9 +460,8 @@ class _BM25Component:
         self.b = 0.75
         self._bm25 = BM25Okapi([tokenize(t) for t in texts], k1=self.k1, b=self.b)
 
-    def top(self, query: str, depth: int) -> list[tuple[int, float]]:
-        scores = self._bm25.get_scores(tokenize(query))
-        return _top_indices(scores, depth)
+    def scores(self, query: str):
+        return self._bm25.get_scores(tokenize(query))
 
 
 class _DenseComponent:
@@ -331,6 +471,10 @@ class _DenseComponent:
     and scoring the base checkpoint by dot while the fine-tune is scored by cosine would put a
     similarity-function change inside the row that claims to measure fine-tuning.
     """
+
+    # Cosine is in [-1, 1], so unlike BM25 a relevant-but-weak hit can score negative. A floor
+    # would drop those; it belongs to lexical scoring only.
+    floor: float | None = None
 
     def __init__(self, texts: list[str], *, model_name: str, cache_key: str, cache_dir: Path,
                  precheck=None):
@@ -391,29 +535,34 @@ class _DenseComponent:
         lengths = [len(tok(text, add_special_tokens=True)["input_ids"]) for text in texts]
         return limit, lengths
 
-    def top(self, query: str, depth: int) -> list[tuple[int, float]]:
+    def scores(self, query: str):
         model = self._load_model()
         vector = model.encode(
             [self.query_prefix + query], convert_to_numpy=True, normalize_embeddings=True
         )[0]
-        # Cosine is in [-1, 1], so unlike BM25 a relevant-but-weak hit can score negative. Passing
-        # the floor through would drop those; the floor belongs to lexical scoring only.
-        return _top_indices(self.embeddings @ vector, depth, floor=None)
+        return self.embeddings @ vector
 
 
-def _top_indices(scores, depth: int, *, floor: float | None = 0.0) -> list[tuple[int, float]]:
+def _top_indices(scores, depth: int, *, floor: float | None = 0.0,
+                 restrict: set[int] | None = None) -> list[tuple[int, float]]:
     """Deepest-`depth` rows, ties broken by row index.
 
     Row order is sorted passage id, so the tie-break is deterministic and identical across
     components — without it, two configs could differ only in how numpy happened to order equal
     scores, and the ablation would show movement that is not retrieval.
 
+    `restrict` limits the rows considered — the graph layer's candidate pool. It ranks WITHIN the
+    pool using the same scores the unrestricted run used, so a passage the flat run buried at rank
+    800 can surface at rank 3 here. That recovery is the entire point of the graph row: a filter
+    applied to the flat top-k could never produce it.
+
     `floor` drops non-scoring rows. A BM25 score of 0 means the query and the passage share no term
     at all, so returning those would pad the candidate list to `depth` with arbitrary passages and
     quietly inflate the fused result. Dense scores are cosines and have no such zero point, so the
     floor is passed as None there.
     """
-    ranked = sorted(range(len(scores)), key=lambda i: (-float(scores[i]), i))
+    rows = range(len(scores)) if restrict is None else sorted(restrict)
+    ranked = sorted(rows, key=lambda i: (-float(scores[i]), i))
     out = [(i, float(scores[i])) for i in ranked[:depth]]
     if floor is None:
         return out
