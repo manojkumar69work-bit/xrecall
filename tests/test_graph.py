@@ -182,3 +182,122 @@ def test_linker_agrees_with_the_generator(corpus):
     }
     precision, recall, _ = graph.linking_prf(pred, gold)
     assert (precision, recall) == (1.0, 1.0)
+
+
+# ── traversal-augmented retrieval: the restricted pool ────────────────────────────────────
+#
+# Hand-drawn graphs again, and hand-written passage links, for the reason at the top of this file:
+# a pool built from the generated fleet and checked against the generated fleet would agree with
+# itself no matter which way the edges pointed.
+
+
+def _links(**by_passage: list[str]) -> graph.PassageIndex:
+    """`_links(p1=["web"], p2=[])` -> the prepared passage index `traversal_augmented` consumes."""
+    return graph.build_passage_index(by_passage)
+
+
+def test_seeds_come_out_of_the_question_text():
+    """The one shortcut that must never be taken: seeding from a question's label field. Family 3
+    stores the traversal result in `Question.entity_ids`, so a layer seeded from it would be
+    reading the gold answer. Only the prose is an input."""
+    g = _chain("web", "api", "db")
+    index = _links(p_web=["web"], p_api=["api"], p_db=["db"])
+    t = graph.traversal_augmented(g, "api is degraded, what does it need?", index, hops=1)
+    assert t.seeds == ("api",)
+    assert "p_api" in t.passage_ids
+
+
+def test_the_named_service_is_in_its_own_pool():
+    """Family 4's whole mechanism. The question names one service and the distractors are the
+    other services' near-identical changelog entries, so restricting to the named entity IS the
+    win — dropping the seed to report "only what traversal added" would delete it."""
+    g = _chain("web", "api", "db")
+    index = _links(p_api_change=["api"], p_web_change=["web"], p_db_change=["db"])
+    t = graph.traversal_augmented(g, "what changed on api last week?", index, hops=0)
+    assert t.reached == ()
+    assert t.passage_ids == frozenset({"p_api_change"})
+
+
+def test_both_directions_is_the_union_of_the_two_walks():
+    """The default, and it is a refusal to key off the question templates. From the middle of a
+    chain, "both" must reach the dependent above and the dependency below."""
+    g = _chain("web", "api", "db")
+    index = _links(p_web=["web"], p_api=["api"], p_db=["db"])
+    up = graph.traversal_augmented(g, "api", index, hops=1, direction="dependencies")
+    down = graph.traversal_augmented(g, "api", index, hops=1, direction="dependents")
+    both = graph.traversal_augmented(g, "api", index, hops=1, direction="both")
+    assert up.reached == ("db",) and down.reached == ("web",)
+    assert set(both.reached) == {"db", "web"}
+    assert both.passage_ids == up.passage_ids | down.passage_ids
+
+
+def test_the_hop_budget_bounds_the_pool():
+    """A four-node chain must not deliver the fourth node's passages at two hops. Without the
+    bound every graph question becomes an unbounded reachability query, which still returns
+    plausible pools — just bigger ones, until the restriction restricts nothing."""
+    g = _chain("a", "b", "c", "d")
+    index = _links(pa=["a"], pb=["b"], pc=["c"], pd=["d"])
+    reached = {
+        hops: graph.traversal_augmented(g, "d is degraded", index, hops=hops,
+                                        direction="dependents").passage_ids
+        for hops in (1, 2, 3)
+    }
+    assert reached[1] == {"pd", "pc"}
+    assert reached[2] == {"pd", "pc", "pb"}
+    assert reached[3] == {"pd", "pc", "pb", "pa"}
+
+
+def test_a_passage_that_names_no_service_is_in_every_pool():
+    """A clause about what the paging policy requires is not about the WRONG entity — it is about
+    no entity, and it is equally relevant to whichever one the question named. Restricting it away
+    is a category error, and a measured one: it cost family 3, whose gold set includes exactly
+    such a clause, 0.034 nDCG@10 against the flat baseline it was supposed to beat."""
+    g = _chain("web", "api", "db")
+    index = _links(p_api=["api"], p_db=["db"], p_policy=[])
+    t = graph.traversal_augmented(g, "api", index, hops=0)
+    assert t.passage_ids == frozenset({"p_api", "p_policy"})
+
+
+def test_no_seeds_means_no_pool_not_a_pool_of_policy_clauses():
+    """The most destructive possible reading of the no-op: a question that names no service
+    narrowing the corpus to its handful of entity-agnostic passages. With nothing traversed there
+    is no restriction to apply at all."""
+    g = _chain("web", "api", "db")
+    t = graph.traversal_augmented(g, "what does the freeze policy require?",
+                                  _links(p_api=["api"], p_policy=[]))
+    assert not t.passage_ids
+
+
+def test_a_question_naming_no_service_restricts_nothing():
+    """Policy questions and family 8's nonexistent-entity mode name no service. An empty pool is
+    the correct answer, and the caller has to read it as a no-op — treating it as an empty
+    candidate list would make the graph config retrieve nothing on those questions."""
+    g = _chain("web", "api", "db")
+    t = graph.traversal_augmented(g, "what does the change freeze policy require?",
+                                  _links(p=["web"]))
+    assert t.seeds == () and t.reached == () and not t.passage_ids
+    assert not t
+
+
+def test_a_passage_linked_to_another_service_stays_out():
+    g = _chain("web", "api", "db")
+    index = _links(p_api=["api"], p_other=["db"])
+    t = graph.traversal_augmented(g, "api", index, hops=1, direction="dependents")
+    assert t.passage_ids == frozenset({"p_api"})
+
+
+def test_a_bad_direction_or_hop_count_is_an_error():
+    """Same argument as `traverse`: a typo'd direction quietly defaulting to one of them is the
+    silent version of pitfall 12."""
+    g = _chain("web", "api", "db")
+    with pytest.raises(ValueError, match="direction"):
+        graph.traversal_augmented(g, "api", {}, direction="upstream")
+    with pytest.raises(ValueError, match="hops"):
+        graph.traversal_augmented(g, "api", {}, hops=-1)
+
+
+def test_the_passage_index_is_deterministic_and_complete():
+    forward = {"p2": ["api", "db"], "p1": ["db"], "p0": []}
+    built = graph.build_passage_index(forward)
+    assert built.by_entity == {"api": ["p2"], "db": ["p1", "p2"]}   # sorted, not insertion order
+    assert built.entity_agnostic == frozenset({"p0"})

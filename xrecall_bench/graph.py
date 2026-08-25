@@ -37,6 +37,7 @@ an explicit acyclic chain in cohort order, with no wraparound, and `assert_acycl
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
 from random import Random
@@ -381,16 +382,184 @@ def linking_prf(sample: dict[str, list[str]], hand_labels: dict[str, list[str]])
     return precision, recall, f1
 
 
-def traversal_augmented(query, flat_results: list[str], *, hops: int = 2) -> list[str]:
-    """Families 3 and 4: resolve the question's entities, traverse, then retrieve restricted to
-    passages linked to the traversed set — union'd with the flat retrieval result.
+# ── Traversal-augmented retrieval ─────────────────────────────────────────────────────────────
+#
+# The graph layer is a RESTRICTION on which passages the retriever may rank, not a retriever of
+# its own. This half — question text to a set of passage ids — lives here, because it is pure
+# graph and text and must stay importable without torch. The other half — rank that pool with
+# the same encoder and fuse it with the flat run — lives in `retrieval/index.py`, because the
+# `plus_graph` row has to come out of the same search path as every other row or the ablation is
+# comparing harnesses instead of retrievers.
 
-    The union matters: restriction alone throws away everything the graph didn't reach, which
-    is most of the corpus and sometimes the answer.
+# ONE hop, frozen off the dev sweep (`make graph-sweep`, results/graph_sweep.csv), not chosen
+# because two sounded deeper. Measured against the hybrid_rrf baseline, nDCG@10 on
+# multi_hop_dependency — the family traversal exists for:
+#
+#     hops=0 (entity filter, no walk)  -0.003     hops=1  +0.012     hops=2  +0.004
+#
+# Two hops is WORSE than one, and the reason is visible in the pool: it takes the restriction from
+# 6.2% of the corpus to 8.9% and 2.6 reached services to 4.3, so the second ring of neighbours
+# dilutes the boost faster than it adds an answer. The corpus is built so that a two-hop answer
+# genuinely differs from a one-hop one, and this component still cannot cash that in — which is
+# the finding, not a reason to keep the deeper default.
+DEFAULT_HOPS = 1
 
-    Not built yet — this is the `plus_graph` ablation row (Part 7), and it needs `retrieval/
-    index.py` to exist first so that graph-restricted retrieval runs through the same search
-    path as every other config. Building it before then would give the graph row its own code
-    path, and the ablation would be comparing harnesses.
+# Both directions, unioned, and that is a deliberate refusal to cheat. Family 3 asks its two
+# variants in two fixed templates ("take X down ... which tier-1 services would be affected" vs
+# "which services does X depend on"), so a direction classifier keyed on that wording would score
+# beautifully here and be measuring the question generator. Nothing at query time tells you which
+# way the asker means, so the honest default walks both and pays the precision. `dependents` and
+# `dependencies` remain selectable, so the sweep can report what an oracle direction would have
+# been worth — which is the headroom a real classifier could recover, stated as a number. On dev
+# that headroom is small and it is worth stating rather than assuming: at one hop, multi_hop_
+# dependency nDCG@10 moves +0.016 with an oracle `dependents` and +0.012 with `both`, so walking
+# the wrong way half the time costs about 0.004. `dependencies` alone is -0.007 — worse than not
+# traversing at all, which is what pitfall 12 looks like when you can see both rows at once.
+BOTH_DIRECTIONS = "both"
+TRAVERSAL_DIRECTIONS: tuple[str, ...] = (*DIRECTIONS, BOTH_DIRECTIONS)
+
+
+@dataclass(frozen=True)
+class Traversal:
+    """What the graph layer decided for one question, kept as data so the caller can report it.
+
+    `seeds` are the entities the question NAMED; `reached` is everything within `hops` of them,
+    disjoint from `seeds`. `passage_ids` is the restricted pool: every passage linked to either.
     """
-    raise NotImplementedError
+
+    seeds: tuple[str, ...]
+    reached: tuple[str, ...]
+    passage_ids: frozenset[str]
+
+    @property
+    def entities(self) -> tuple[str, ...]:
+        return tuple(sorted({*self.seeds, *self.reached}))
+
+    def __bool__(self) -> bool:
+        return bool(self.passage_ids)
+
+
+@dataclass(frozen=True)
+class PassageIndex:
+    """Everything the pool is built from, prepared once per index.
+
+    Two facts, not one, and they are kept together because passing only the first is the mistake
+    this class exists to make impossible — see `entity_agnostic`.
+    """
+
+    by_entity: dict[str, list[str]]
+    # Passages that mention NO service at all. In this corpus that is the seven policy clauses,
+    # 0.1% of 6,604 passages, and they belong in every pool: a clause about what the paging policy
+    # requires is not about the wrong entity, it is about no entity, and it is equally relevant to
+    # whichever one the question named.
+    entity_agnostic: frozenset[str]
+
+
+def build_passage_index(passage_entities: Mapping[str, Sequence[str]]) -> PassageIndex:
+    """Prepare `{passage_id: entity_ids}` for querying. Built once per index, never per query."""
+    return PassageIndex(
+        by_entity=passages_by_entity(passage_entities),
+        entity_agnostic=frozenset(pid for pid, ents in passage_entities.items() if not ents),
+    )
+
+
+def passages_by_entity(passage_entities: Mapping[str, Sequence[str]]) -> dict[str, list[str]]:
+    """Invert `{passage_id: entity_ids}` into `{entity_id: [passage_id, ...]}`.
+
+    Built once per index, through `build_passage_index`, and read once per query:
+    re-inverting eight thousand passages inside the query path would make the graph row's latency
+    a property of this function rather than of retrieval.
+    """
+    inverted: dict[str, list[str]] = {}
+    for passage_id in sorted(passage_entities):
+        for entity_id in passage_entities[passage_id]:
+            inverted.setdefault(entity_id, []).append(passage_id)
+    return inverted
+
+
+def traversal_augmented(
+    catalog: Catalog,
+    question_text: str,
+    passage_index: PassageIndex,
+    *,
+    hops: int = DEFAULT_HOPS,
+    direction: str = BOTH_DIRECTIONS,
+    aliases: Mapping[str, str] | None = None,
+) -> Traversal:
+    """Resolve the question's entities, traverse the DAG, and return the passages linked to what
+    was reached — for families 3 and 4, the multi-hop and temporal ones.
+
+    THE SEEDS COME OUT OF THE QUESTION TEXT, AND NOWHERE ELSE
+    --------------------------------------------------------
+    `Question.entity_ids` is right there and using it would be reading the answer key. Family 3
+    sets it to `sorted({sid, *reached})` — the traversal result — precisely so the cohort router
+    cannot strand a gold service in another split, which means the field CONTAINS THE GOLD ANSWER
+    for `upstream_chain`. A graph layer seeded from it would score near-perfectly on the family it
+    was built for, be impossible to distinguish from a working one, and be worth nothing on a real
+    question. `hops` is a config for the same reason: `Question.hops` is a generator-side label.
+    So the only input from the question is its prose, linked by the same `link_entities` the
+    corpus uses on passages.
+
+    THE SEED IS IN THE POOL, AND THAT IS WHERE FAMILY 4'S WIN COMES FROM
+    -------------------------------------------------------------------
+    Traversal is the interesting half, but it is not the useful half for family 4. That family
+    names one service and asks which changes landed in a date window; the distractors are the
+    near-identical changelog entries of every OTHER service, which is exactly what cosine
+    similarity cannot separate. Restricting to passages that mention the named service is a
+    structured filter, and it is the whole mechanism. Dropping the seed to "only report what the
+    graph added" would delete it.
+
+    WHAT THIS DOES NOT DO — AND THE DEVIATION FROM THE STUB SIGNATURE
+    ----------------------------------------------------------------
+    It does not retrieve, and it does not union. The stub took `flat_results` and returned an
+    augmented list, which would have made the graph row's ordering come from a filter over
+    whatever the flat run happened to surface in its top-k — so a two-hop service card sitting at
+    flat rank 800 could never be recovered, and the one thing the graph is for is recovering
+    exactly that. Returning the pool instead lets the caller RE-RETRIEVE inside it with the same
+    components and fuse the two runs by the same RRF. See `retrieval/index.py`.
+
+    ENTITY-AGNOSTIC PASSAGES ARE IN EVERY POOL, AND LEAVING THEM OUT COST REAL nDCG
+    -------------------------------------------------------------------------------
+    The first version of this restricted to the traversed entities and nothing else, which sounds
+    like the same thing and is not. Measured on dev: 19% of family 3's gold passages were
+    unreachable by any entity restriction, because a `blast_radius` question's gold set includes
+    the paging-policy clause that says tier-1 dependents get paged — and a policy clause names no
+    service. The restricted run is half of the fusion, so it was voting hard for entity-mentioning
+    noise against a passage it structurally could not see, and `multi_hop_dependency` nDCG@10 fell
+    0.034 BELOW the flat baseline. The family the graph layer exists for was the one it hurt.
+
+    The fix is not a weight. A pool meant to exclude passages about OTHER services should never
+    have excluded passages about no service; that was a category error, not a tuning parameter.
+    It costs nothing in filter strength — those passages are 0.1% of this corpus.
+
+    An empty return is the correct answer for a question that names no service — policy questions,
+    family 8's nonexistent-entity mode — and the caller must treat it as a no-op rather than as an
+    empty candidate list, or the graph config would return nothing on those questions. Note that
+    "no seeds" therefore means an empty pool, NOT a pool of the entity-agnostic passages alone:
+    with nothing traversed there is no restriction to apply, and narrowing the whole corpus to
+    seven policy clauses would be the most destructive possible reading of a no-op.
+    """
+    if direction not in TRAVERSAL_DIRECTIONS:
+        raise ValueError(f"direction must be one of {TRAVERSAL_DIRECTIONS}, got {direction!r}")
+    if hops < 0:
+        raise ValueError(f"hops must be >= 0, got {hops}")
+
+    table = catalog.aliases if aliases is None else aliases
+    seeds = link_entities(question_text, catalog, table)
+    directions = DIRECTIONS if direction == BOTH_DIRECTIONS else (direction,)
+
+    reached: set[str] = set()
+    for seed in seeds:
+        for one_way in directions:
+            reached |= traverse(catalog, seed, hops=hops, direction=one_way)
+    reached -= set(seeds)
+
+    if not seeds:
+        return Traversal((), (), frozenset())
+
+    passage_ids = frozenset(
+        passage_id
+        for entity_id in (*seeds, *reached)
+        for passage_id in passage_index.by_entity.get(entity_id, ())
+    ) | passage_index.entity_agnostic
+    return Traversal(tuple(seeds), tuple(sorted(reached)), passage_ids)
