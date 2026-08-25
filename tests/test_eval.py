@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from eval import run_eval
 from xrecall_bench import leaderboard, questions
 
 
@@ -131,3 +132,72 @@ def test_observed_ratios_are_reported_rather_than_targeted(qs):
     ratios = questions.observed_ratios(questions.split_by_entity_cohort(qs, seed=1))
     assert sum(ratios.values()) == pytest.approx(1.0)
     assert ratios["train"] > ratios["dev"] > ratios["test"]
+
+
+# ── the graph gate ────────────────────────────────────────────────────────────────────────
+#
+# The gate is a claim about a SIGN, so the tests are about the sign. A gate that subtracts the
+# wrong way round reports a component that helped as a component that hurt, prints a full and
+# plausible per-family table either way, and is invisible unless something asserts the direction.
+
+
+def _run(config, label, ndcg: dict) -> dict:
+    families = {family: {"ndcg@10": value} for family, value in ndcg.items()}
+    return {"config": config, "label": label, "results": {"families": families}}
+
+
+def _gate(deltas: dict, capsys) -> str:
+    """Score the gate on a synthetic pair where the graph run beats the base by `deltas`."""
+    base = {family: 0.5 for family in deltas}
+    runs = [
+        _run("hybrid_rrf", "hybrid_rrf", base),
+        _run("hybrid_rrf_graph", "hybrid_rrf_graph",
+             {family: 0.5 + delta for family, delta in deltas.items()}),
+    ]
+    run_eval._report_graph_verdict(runs)
+    return capsys.readouterr().out
+
+
+def test_the_gate_reports_the_graph_run_minus_the_baseline(capsys):
+    """The sign, in both directions, on the same numbers. Getting this backwards is how a graph
+    layer that helped gets reported as one that hurt — and vice versa, which is worse."""
+    out = _gate({"multi_hop_dependency": +0.08, "near_duplicate": -0.03}, capsys)
+    assert "multi_hop_dependency       +0.0800" in out
+    assert "near_duplicate             -0.0300" in out
+    assert "the graph gate: hybrid_rrf_graph vs hybrid_rrf" in out
+
+
+def test_the_gate_passes_when_only_the_families_it_claims_move(capsys):
+    out = _gate({"multi_hop_dependency": +0.08, "temporal_change": +0.02,
+                 "near_duplicate": 0.0, "causal_recall": 0.0, "synthesis": 0.0}, capsys)
+    assert "PASS" in out
+
+
+def test_the_gate_fails_when_the_graph_improves_families_it_cannot_reach(capsys):
+    """Structured filtering on entities cannot help a family whose answer sits in one passage. If
+    it does, the restriction is correlated with the gold labels some other way — and the honest
+    name for that is a leak, not a result."""
+    out = _gate({"multi_hop_dependency": +0.08, "near_duplicate": +0.05,
+                 "causal_recall": +0.05, "synthesis": +0.05, "procedure_lookup": 0.0}, capsys)
+    assert "FAIL (leak)" in out
+    assert run_eval._report_graph_verdict([
+        _run("hybrid_rrf", "hybrid_rrf", {"near_duplicate": 0.5, "causal_recall": 0.5}),
+        _run("hybrid_rrf_graph", "g", {"near_duplicate": 0.6, "causal_recall": 0.6}),
+    ]) == 1
+
+
+def test_a_null_result_is_reported_and_does_not_fail_the_run(capsys):
+    """The spec says rows where a component does nothing are as valuable as rows where it helps.
+    Failing here would mean the only way to publish a null result is to delete the check."""
+    runs = [_run("hybrid_rrf", "hybrid_rrf", {"multi_hop_dependency": 0.5, "synthesis": 0.5}),
+            _run("hybrid_rrf_graph", "g", {"multi_hop_dependency": 0.502, "synthesis": 0.5})]
+    assert run_eval._report_graph_verdict(runs) == 0
+    assert "NULL" in capsys.readouterr().out
+
+
+def test_the_gate_is_silent_without_a_baseline_to_compare_against(capsys):
+    """A sweep of graph settings with no flat row scored has nothing to say, and must not invent a
+    comparison against whichever graph run happened to be first."""
+    runs = [_run("hybrid_rrf_graph", "g", {"multi_hop_dependency": 0.9})]
+    assert run_eval._report_graph_verdict(runs) == 0
+    assert capsys.readouterr().out == ""
