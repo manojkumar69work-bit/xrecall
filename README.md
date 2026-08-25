@@ -132,9 +132,58 @@ the right service, the wrong sort of fact.
 | + graph traversal | — | — | — | — | — | — | — | — | — |
 | + decomposition | — | — | — | — | — | — | — | — | — |
 
-The rows where a component does **nothing** are as informative as the rows where it helps.
-Graph traversal should move multi-hop and temporal and leave the rest flat; if it moves
-everything, there is a leak.
+The rows where a component does **nothing** are as informative as the rows where it helps. The
+prediction going in was that graph traversal moves multi-hop and temporal and leaves the rest flat,
+and that if it moved everything there was a leak. It moved neither of those two the way predicted —
+see below.
+
+### Graph traversal, measured on dev (`make graph`, `make graph-sweep`)
+
+Scored against the frozen `hybrid_rrf` baseline on the dev cohort, 233 questions with a non-empty
+gold set. Not an ablation row: the cumulative `+ graph traversal` row above sits on top of the
+reranker, so this pair is what isolates the component. Δ is nDCG@10.
+
+| Δ nDCG@10 vs hybrid_rrf | hops=0 (filter only) | hops=1 `both` | hops=1 `dependents` | hops=2 `both` |
+|---|---|---|---|---|
+| `near_duplicate` | **+0.073** | +0.050 | +0.070 | +0.038 |
+| `multi_hop_dependency` | −0.003 | **+0.012** | +0.016 | +0.004 |
+| `policy_constraint` | +0.013 | +0.014 | +0.013 | +0.014 |
+| `temporal_change` | −0.000 | +0.000 | −0.000 | +0.000 |
+| pool kept, mean | 1.9% | 6.2% | 4.1% | 8.9% |
+
+Frozen at **hops=1, both directions**: macro nDCG@10 0.416 → 0.426, macro recall@20 0.503 → 0.526.
+Three things in this table are worth more than the gain:
+
+- **Most of what this component buys is not traversal.** The `hops=0` column resolves the
+  question's entities and restricts to their passages *without walking a single edge*, and it
+  carries the largest gain in the sweep — `near_duplicate` +0.073, against +0.012 for the family
+  traversal exists for. So the honest name for the bulk of this row is structured entity filtering,
+  and the family it helps is the one whose difficulty is telling `checkout-api` from
+  `checkout-cache`. Traversal adds a real but small amount on top, and only at one hop.
+- **Two hops is worse than one, on a corpus built to reward two hops.** The second ring takes the
+  pool from 6.2% of the corpus to 8.9% and the reached set from 2.6 services to 4.3, diluting the
+  boost faster than it adds an answer. `test_every_cohort_has_genuine_two_hop_questions` proves the
+  two-hop answers differ from the one-hop ones; this retriever still cannot cash that in.
+- **Traversal direction is not knowable at query time, and the gap says how much that costs.**
+  An oracle `dependents` is +0.016 on multi-hop against +0.012 for walking both ways, so guessing
+  wrong half the time costs ≈0.004 — the headroom a direction classifier could recover. Walking
+  `dependencies` alone is −0.007, worse than not traversing: pitfall 12 with both rows visible.
+
+`temporal_change` does not move at any setting, and the restriction is not the reason — it fires on
+every question in the family and correctly narrows to the named service. The family's flat baseline
+is nDCG@10 0.003 at recall@20 0.035, because the question's two dates are *incident* dates that
+appear in postmortems while the answer is in changelog entries that never mention them. Restricting
+to the right entity cannot rank inside that pool; the missing predicate is temporal, not
+structural, which puts the family on decomposition rather than on the graph.
+
+One bug worth recording, because it was invisible in every number except the one it broke. The
+first version restricted to passages linked to the traversed entities and nothing else, which
+sounds identical and is not: 19% of `multi_hop_dependency`'s gold passages are the paging-policy
+clause, and a policy clause names no service. The restricted run is half of the fusion, so it voted
+hard for entity-mentioning noise against a passage it structurally could not see, and multi-hop
+came in **0.034 below** the baseline it was supposed to beat. Entity-agnostic passages now join
+every pool — they are 7 of 6,604 here, so it costs nothing in filter strength. A pool meant to
+exclude passages about *other* services should never have excluded passages about *no* service.
 
 ### End-to-end and grounding
 
@@ -304,8 +353,11 @@ the time is a waste of money that looks like progress.
   where exact flat search would have been fine. The per-stage recall/latency table is real; the
   claim that it optimises a bottleneck at this scale would not be. The README states where it
   would start to matter.
-- **The graph layer is not GraphRAG.** It is structured filtering plus traversal over a
-  dependency graph that already existed, and it helps on exactly two families.
+- **The graph layer is not GraphRAG**, and on the dev measurement it is mostly not even
+  traversal. It is structured filtering over a dependency graph that already existed, plus a small
+  traversal gain at one hop; it helps `near_duplicate`, `policy_constraint` and
+  `multi_hop_dependency`, and does nothing at all for `temporal_change`. The prediction was
+  multi-hop and temporal. See the graph section above for what was actually measured.
 - **The chunking sweep's 1024-token row is unreachable** for any encoder in this size class, and
   the table will report it as unavailable rather than omitting it. Testing it would mean adopting a
   long-context embedding model unrepresentative of what a small production retriever looks like.
