@@ -57,11 +57,36 @@ transfer check. **Never cut the ablation table or the fine-tuning.**
 
 ## Phase C — Week 5: graph traversal, decomposition, abstention, grounding
 
-- [ ] `retrieval/index.py` graph-traversal config: entity resolution in the question, DAG traversal
+- [x] `retrieval/index.py` graph-traversal config: entity resolution in the question, DAG traversal
       (k hops — dependents vs dependencies direction, with a hand-drawn 3-node test), retrieve
       restricted to passages linked to the traversed set, union with flat retrieval.
-- [ ] Ablation rows for graph: must move `multi_hop_dependency` + `temporal_change`, leave the rest
+  - **Done.** `graph.traversal_augmented` returns the restricted pool; `Index` re-retrieves inside
+    it with the same components over the same score vector and fuses with the flat run by the same
+    RRF, so the graph row comes out of one search path. Scored as `hybrid_rrf_graph`
+    (`make graph`) — a DIAGNOSTIC config, not a ladder row, because cumulative `plus_graph` sits on
+    top of the reranker and still refuses to resolve. Frozen at hops=1 / both directions off the
+    dev sweep (`make graph-sweep`, `results/graph_sweep.csv`): macro nDCG@10 0.416 → 0.426, macro
+    recall@20 0.503 → 0.526.
+  - Seeds come from linking the question PROSE, never `Question.entity_ids` — that field is the
+    traversal result for family 3, i.e. the gold answer. `hops` is config for the same reason.
+- [x] Ablation rows for graph: must move `multi_hop_dependency` + `temporal_change`, leave the rest
       flat. If it moves everything → leak.
+  - **The prediction was wrong, and the gate says so rather than being rewritten.** `GRAPH_MOVES`
+    in `eval/run_eval.py` still holds the spec's prediction; the measurement is in the README's
+    graph section. What actually moved: `near_duplicate` +0.050, `policy_constraint` +0.014,
+    `multi_hop_dependency` +0.012, `temporal_change` +0.000. Not a leak — 2 of 5 unpredicted
+    families moved, below the majority threshold, and both are families a structured entity filter
+    can legitimately help.
+  - **Most of the gain is not traversal.** The hops=0 row filters on the question's entities
+    without walking an edge and carries the largest gain in the sweep (`near_duplicate` +0.073).
+    Two hops is worse than one. Direction is unknowable at query time and the oracle gap is ≈0.004.
+  - `temporal_change` is immovable by any entity restriction: its flat baseline is nDCG@10 0.003
+    and the missing predicate is a date range, not a structure. It belongs to decomposition.
+  - One bug caught by this measurement and worth keeping in mind for Phase C: the pool must include
+    ENTITY-AGNOSTIC passages (policy clauses name no service). Excluding them put 19% of family 3's
+    gold outside a ranking that owns half the fusion, and multi-hop landed 0.034 BELOW baseline —
+    the component's own family, harmed by the component. Any future restriction (a date filter for
+    family 4) has the same failure mode.
 - [ ] `retrieval/answer.py` (stub) — end-to-end answerer with:
   - Passage citations on every answer.
   - Grounding metrics: citation precision/recall vs gold, unsupported-claim rate (strict, via fact
