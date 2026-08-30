@@ -11,6 +11,8 @@ in the package and be reused by the leaderboard; run_eval.py is the only place t
 *invoked* to produce a reported number.
 """
 
+import math
+
 # --------------------------------------------------------------------------------------
 # Layer 1 — retrieval
 # --------------------------------------------------------------------------------------
@@ -49,6 +51,25 @@ def precision_at_k(retrieved: list[str], gold: set[str], k: int) -> float:
     return len(set(retrieved[:k]) & gold) / min(k, max(1, len(retrieved)))
 
 
+def discount(rank: int, k: int | None = None) -> float:
+    """The nDCG position discount, 1 / log2(1 + rank), and 0.0 past `k` when a cutoff is given.
+
+    Exposed rather than left inline because Part 6's pairwise loss needs it. That loss weights
+    each (higher, lower) pair the teacher ordered by how much swapping the two would move
+    nDCG@10 — which is this function's difference at the two ranks. Written a second time in the
+    trainer it would be a copy that drifts, and the drift would be invisible: the loss would
+    optimise one discount while the ablation table reported another, and both numbers would look
+    reasonable. One discount, used by the metric and by the loss that optimises it.
+
+    `k=None` means no cutoff, which is what `ndcg_at_k` wants — it has already truncated the list
+    before it gets here. A cutoff is what the loss wants: a pair sitting entirely below rank k
+    cannot move nDCG@k at all, so its weight is genuinely zero and not merely small.
+    """
+    if rank < 1 or (k is not None and rank > k):
+        return 0.0
+    return 1.0 / math.log2(1 + rank)
+
+
 def ndcg_at_k(retrieved: list[str], gains: dict[str, int], k: int = 10) -> float:
     """Graded nDCG. `gains` is fact coverage per passage, from Corpus.fact_coverage().
 
@@ -60,16 +81,14 @@ def ndcg_at_k(retrieved: list[str], gains: dict[str, int], k: int = 10) -> float
     gold sets up to 15 facts wide, 2^g would let one passage dominate the whole ideal ranking and
     nDCG would stop reflecting the rest of the list.
     """
-    import math
-
     if not gains:
         return 0.0
     dcg = sum(
-        gains.get(pid, 0) / math.log2(rank + 1)
+        gains.get(pid, 0) * discount(rank)
         for rank, pid in enumerate(retrieved[:k], start=1)
     )
     ideal = sorted(gains.values(), reverse=True)[:k]
-    idcg = sum(g / math.log2(rank + 1) for rank, g in enumerate(ideal, start=1))
+    idcg = sum(g * discount(rank) for rank, g in enumerate(ideal, start=1))
     return dcg / idcg if idcg else 0.0
 
 
