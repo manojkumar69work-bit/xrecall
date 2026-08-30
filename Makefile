@@ -1,4 +1,4 @@
-.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle graph graph-sweep judgments distill-rerank eval bench bridge clean
+.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle graph graph-sweep judgments rerank-pairs distill-rerank eval bench bridge clean
 
 install:
 	pip install -e ".[retrieval,train,distill,dev]"
@@ -69,6 +69,14 @@ graph-sweep:
 # Part 6 — teacher listwise judgments (runs the gold-agreement check on 100 queries first)
 judgments:
 	python -m scripts.collect_judgments
+
+# Part 6 — the reranker's training set, before any training. Turns the listwise judgments into
+# pairs weighted by how much swapping each would move nDCG@10, and gates on the one number that
+# decides whether a distilled reranker can help at all: the share of pair weight where the teacher
+# disagreed with the retriever. At 0% the best possible student reproduces the bi-encoder and
+# `plus_rerank` is a flat ablation row before a step of training. Writes results/rerank_pairs.{csv,md}.
+rerank-pairs:
+	python -m scripts.train_reranker --pairs-only
 
 # Part 6 — cross-encoder distilled from those judgments
 distill-rerank:
