@@ -907,12 +907,62 @@ def score_ood(model_name: str, ood: dict, *, device: str, k: int = 10) -> dict:
 
 # --------------------------------------------------------------------------------------
 
+def _banked(journal: Path | None, fingerprint: str, batch_sizes: tuple[int, ...],
+            epochs: int) -> tuple[int, int]:
+    """Epochs the journal owns for this experiment, out of the sweep's total.
+
+    Re-read from the file rather than counted in memory, so the progress a stopped run prints is
+    the progress the NEXT run will actually find — including a checkpoint that went missing
+    underneath it, which `_journal_read` truncates and this therefore does not claim.
+    """
+    done = _journal_read(journal, fingerprint) if journal is not None else {}
+    return (sum(min(len(done.get(b, [])), epochs) for b in batch_sizes),
+            len(batch_sizes) * epochs)
+
+
+def _sweep_grid(done_by_batch: dict[int, list[dict]], batch_sizes: tuple[int, ...],
+                epochs: int) -> str:
+    """The sweep as a grid of finished epochs, so "where am I" is one line per batch size.
+
+    Reads the same truncated prefixes `_journal_read` returns, which is the point: this shows what
+    the next run will actually resume from, not every line the journal has ever held. An epoch
+    whose checkpoint was cleaned away is an empty cell here for exactly the same reason it is a
+    retrain there.
+    """
+    lines = []
+    for batch_size in batch_sizes:
+        records = (done_by_batch.get(batch_size) or [])[:epochs]
+        cells = "".join("[x]" if i < len(records) else "[ ]" for i in range(epochs))
+        scores = "  ".join(f"e{r['epoch']} {r[f'dev_{SELECTION_METRIC}']:.4f}" for r in records)
+        lines.append(f"   batch {batch_size:>3}  {cells}   {scores}".rstrip())
+    nxt = _next_up(done_by_batch, batch_sizes, epochs)
+    lines.append(f"   next up   {nxt}" if nxt else "   next up   nothing — the sweep is complete")
+    return "\n".join(lines)
+
+
+def _next_up(done_by_batch: dict[int, list[dict]], batch_sizes: tuple[int, ...],
+             epochs: int) -> str | None:
+    """The (batch size, epoch) the next invocation will train, in the order `run` walks them."""
+    for batch_size in batch_sizes:
+        done = len((done_by_batch.get(batch_size) or [])[:epochs])
+        if done < epochs:
+            return f"batch {batch_size} epoch {done + 1}"
+    return None
+
+
 def run(corpus, dev_qs, *, pairs: list[Pair], batch_sizes: tuple[int, ...], epochs: int,
         hard_negatives: int, device: str, seed: int, ood_dir: Path | None,
         ood_max_passages: int | None, epoch_root: Path, promote: bool,
-        throttle: float = 0.0, cooldown: float = 0.0, grad_checkpointing: str = "auto",
-        journal: Path | None = None) -> dict:
-    """The whole of Part 5's training half: sweep, select on dev, promote, check for forgetting."""
+        throttle: float = 0.0, cooldown: float = 0.0, threads: int | None = None,
+        grad_checkpointing: str = "auto",
+        journal: Path | None = None, stop_after: int | None = None) -> dict:
+    """The whole of Part 5's training half: sweep, select on dev, promote, check for forgetting.
+
+    With `stop_after` set the run may end before the sweep does, and then it returns
+    `{"partial": True, ...}` and nothing else: no winner, no promotion, no forgetting check, no
+    table. Selecting a checkpoint out of half a sweep would promote the best of the batch sizes
+    that happened to run first, and the column that decides this experiment is batch size.
+    """
     mining = _mining_meta()
     fingerprint = _fingerprint(
         corpus_hash=corpus.hash(), chunking_hash=corpus.chunking_hash(), seed=seed, epochs=epochs,
