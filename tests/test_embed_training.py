@@ -34,10 +34,15 @@ import pytest
 from retrieval.index import BASE_EMBED_MODEL, FT_EMBED_MODEL, config_for, query_prefix
 from scripts.train_embed import (
     Pair,
+    _banked,
     _fingerprint,
+    _hms,
     _journal_append,
     _journal_read,
+    _next_up,
+    _Progress,
     _resume_refusal,
+    _sweep_grid,
     audit_batches,
     collision_free_batches,
     load_beir_dir,
@@ -420,3 +425,142 @@ def test_a_state_file_one_epoch_ahead_of_the_journal_is_refused(tmp_path):
 def test_a_state_file_behind_the_journal_is_refused_too(tmp_path):
     assert _resume_refusal(state_path=tmp_path / "s.pt", state_exists=True,
                            saved_epoch=1, epochs_done=2) is not None
+
+
+# --------------------------------------------------------------------------------------
+# --stop-after — the progress a stopped run reports is the progress the next run inherits
+# --------------------------------------------------------------------------------------
+# One epoch per invocation is only cheaper than one long run if the count it prints is the count
+# the next run resumes from. These pin the two ways it could drift: counting the journal file
+# instead of the loop, and never counting an epoch the journal cannot actually continue.
+
+
+def test_banked_counts_the_sweeps_epochs_not_the_journals_lines(tmp_path):
+    path = tmp_path / "journal.jsonl"
+    _journal(path, "fp", (16, 1), (16, 2), (16, 3), (32, 1))
+    assert _banked(path, "fp", (16, 32, 64), 3) == (4, 9)
+
+
+def test_banked_ignores_a_leg_that_is_not_in_this_sweep(tmp_path):
+    path = tmp_path / "journal.jsonl"
+    _journal(path, "fp", (16, 1), (128, 1))
+    # A batch size dropped from --batch-sizes still has journal rows; counting them would report
+    # progress towards a sweep this run is not doing.
+    assert _banked(path, "fp", (16, 32), 3) == (1, 6)
+
+
+def test_banked_does_not_count_an_epoch_whose_checkpoint_is_gone(tmp_path):
+    path = tmp_path / "journal.jsonl"
+    _journal(path, "fp", (16, 1), (16, 2))
+    shutil.rmtree(tmp_path / "bge-small-en-v1.5-ft-b16-e2")
+    # `_journal_read` truncates the prefix, so the next run retrains epoch 2. Reporting 2 banked
+    # would tell the user the sweep is one epoch further along than the run after it will find.
+    assert _banked(path, "fp", (16,), 3) == (1, 3)
+
+
+def test_banked_caps_a_leg_at_this_runs_epoch_count(tmp_path):
+    path = tmp_path / "journal.jsonl"
+    _journal(path, "fp", (16, 1), (16, 2), (16, 3))
+    assert _banked(path, "fp", (16,), 2) == (2, 2)
+
+
+def test_a_cold_start_has_banked_nothing(tmp_path):
+    assert _banked(tmp_path / "nothing.jsonl", "fp", (16, 32, 64), 3) == (0, 9)
+    assert _banked(None, "fp", (16, 32, 64), 3) == (0, 9)
+
+
+# ── knowing where the sweep is ─────────────────────────────────────────────────────────────
+#
+# The status grid is the thing an operator reads before deciding to spend an evening on another
+# leg, so the failure that matters is not a misaligned column — it is a grid that claims progress
+# the trainer will not actually resume from. It is therefore built from `_journal_read`'s
+# truncated prefixes rather than from the journal's raw lines, and these pin that.
+
+
+def _done(*epochs_by_batch):
+    return {b: [{"epoch": e, "dev_ndcg@10": 0.4 + e / 100} for e in range(1, n + 1)]
+            for b, n in epochs_by_batch}
+
+
+def test_the_grid_marks_finished_epochs_and_leaves_the_rest_empty():
+    grid = _sweep_grid(_done((16, 2)), (16, 32), 3)
+    assert "batch  16  [x][x][ ]" in grid
+    assert "batch  32  [ ][ ][ ]" in grid
+
+
+def test_the_grid_shows_the_dev_score_of_every_epoch_it_claims():
+    grid = _sweep_grid(_done((16, 2)), (16,), 3)
+    assert "e1 0.4100" in grid and "e2 0.4200" in grid
+
+
+def test_the_grid_never_claims_more_epochs_than_this_sweep_runs():
+    # A journal from a 3-epoch sweep read back under --epochs 2 describes a different experiment;
+    # the fingerprint refuses it, and until it does the grid must not draw a third cell.
+    grid = _sweep_grid(_done((16, 3)), (16,), 2)
+    assert "batch  16  [x][x]" in grid
+    assert "[x][x][x]" not in grid
+
+
+def test_next_up_is_the_first_unfinished_epoch_in_the_order_the_sweep_walks():
+    assert _next_up(_done((16, 3), (32, 1)), (16, 32, 64), 3) == "batch 32 epoch 2"
+
+
+def test_next_up_on_a_cold_start_is_the_first_leg():
+    assert _next_up({}, (16, 32, 64), 3) == "batch 16 epoch 1"
+
+
+def test_a_complete_sweep_has_nothing_next_up():
+    assert _next_up(_done((16, 3), (32, 3), (64, 3)), (16, 32, 64), 3) is None
+    assert "sweep is complete" in _sweep_grid(_done((16, 3)), (16,), 3)
+
+
+def test_the_grid_does_not_count_an_epoch_whose_checkpoint_is_gone(tmp_path):
+    # End to end through the reader, because that truncation is the whole reason the grid is not
+    # built from the journal's own lines.
+    path = tmp_path / "journal.jsonl"
+    _journal(path, "fp", (16, 1), (16, 2))
+    shutil.rmtree(tmp_path / "bge-small-en-v1.5-ft-b16-e1")
+    assert "batch  16  [ ][ ][ ]" in _sweep_grid(_journal_read(path, "fp"), (16,), 3)
+
+
+# ── the live step counter ──────────────────────────────────────────────────────────────────
+
+
+def test_the_counter_draws_step_one_and_then_stays_quiet(capsys):
+    # Two claims in one. A line per step at ~1.5s/step would be several hundred lines per epoch in
+    # a log file, which is the same unreadable as no output at all — so 20 steps inside one
+    # interval are 20 updates and one line. But that line is drawn on step 1 rather than withheld
+    # until the interval elapses, because "one step finished" is the fact worth having early.
+    bar = _Progress("b16 e1", 100, tty=False, line_every=1000.0)
+    for step in range(1, 21):
+        bar.update(step, 0.5)
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1
+    assert "step    1/100" in out
+
+
+def test_the_counter_reports_the_step_the_percentage_and_an_eta(capsys):
+    bar = _Progress("b16 e1", 100, tty=False, line_every=0.0)
+    bar.update(25, 0.4242)
+    out = capsys.readouterr().out
+    assert "step   25/100" in out and "25%" in out and "loss 0.4242" in out and "eta" in out
+
+
+def test_the_final_draw_lands_on_its_own_line_whatever_the_redraw_interval(capsys):
+    bar = _Progress("b16 e1", 10, tty=True, redraw_every=1000.0)
+    bar.update(10, 0.3)
+    bar.draw()
+    assert capsys.readouterr().out.endswith("\n")
+
+
+def test_a_counter_that_has_not_stepped_yet_does_not_divide_by_zero(capsys):
+    _Progress("b16 e1", 10, tty=False).draw()
+    assert "step    0/10" in capsys.readouterr().out
+
+
+def test_durations_read_as_durations():
+    assert _hms(9) == "9s"
+    assert _hms(75) == "1m15s"
+    assert _hms(3700) == "1h01m"
+    # A negative ETA is what a finished counter computes; it is not an error, it is zero.
+    assert _hms(-5) == "0s"
