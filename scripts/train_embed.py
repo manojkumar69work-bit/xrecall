@@ -1376,14 +1376,37 @@ def main() -> int:
     ap.add_argument("--grad-checkpointing", choices=("auto", "on", "off"), default="auto",
                     help=f"auto enables it at batch >= {GRAD_CHECKPOINT_MIN_BATCH} only; it costs "
                          "~30%% compute to buy memory the small legs do not need")
+    ap.add_argument("--stop-after", type=int, metavar="N",
+                    help="train N new epochs, bank them in the journal and exit without promoting "
+                         "or writing a table; rerun the same command to continue the sweep. "
+                         "Epochs resumed from the journal are free and do not count against N")
     ap.add_argument("--gentle", action="store_true",
                     help="laptop preset: --throttle 0.5 --cooldown 60. Roughly halves sustained "
                          "load for ~1.5x wall-clock, and the numbers are unchanged")
+    ap.add_argument("--threads", metavar="N|max",
+                    help="torch CPU threads. Apple silicon defaults to the performance cores "
+                         "only; `max` takes every core. Widens tokenization and the re-embed, not "
+                         "the MPS fine-tune, so expect a few percent — and keep it fixed across "
+                         "the legs of one sweep, because train_seconds is a reported column")
+    ap.add_argument("--status", action="store_true",
+                    help="print which epochs of the sweep the journal already owns, and exit "
+                         "without loading a model or training anything")
     args = ap.parse_args()
 
     # --gentle is a default, not an override: an explicit --throttle 0 still means zero.
     throttle = args.throttle if args.throttle is not None else (0.5 if args.gentle else 0.0)
     cooldown = args.cooldown if args.cooldown is not None else (60.0 if args.gentle else 0.0)
+
+    if args.stop_after is not None:
+        if args.stop_after < 1:
+            print("--stop-after must be at least 1 epoch", file=sys.stderr)
+            return 2
+        if args.fresh or args.limit:
+            # Stopping is only useful because the next run resumes, and both of these turn the
+            # journal off. Without it `--stop-after` would retrain the same first epoch forever.
+            print("--stop-after needs the journal, which --fresh and --limit disable.",
+                  file=sys.stderr)
+            return 2
 
     negatives = Path(args.negatives)
     if not negatives.exists():
@@ -1402,6 +1425,7 @@ def main() -> int:
         pairs = pairs[:args.limit]
     batch_sizes = tuple(int(b) for b in args.batch_sizes.split(",") if b.strip())
     device = _device(args.device)
+    threads = _threads(args.threads)
 
     print(f"corpus     {args.corpus}  hash {corpus.hash()[:12]}  chunking {corpus.chunking}")
     print(f"pairs      {len(pairs)} over {len({p.question_id for p in pairs})} questions "
@@ -1412,11 +1436,36 @@ def main() -> int:
           f"{args.hard_negatives} hard negatives per anchor")
     print(f"pacing     throttle {throttle:.2f}  cooldown {cooldown:.0f}s  "
           f"grad-checkpointing {args.grad_checkpointing}  "
-          f"resume {'off (--fresh)' if args.fresh else 'on'}")
+          f"resume {'off (--fresh)' if args.fresh else 'on'}"
+          + (f"  stop after {args.stop_after} new epoch"
+             f"{'s' if args.stop_after > 1 else ''}" if args.stop_after else ""))
+    print(f"compute    {device}  torch cpu threads {threads} of {os.cpu_count()}")
 
     # A smoke run keeps its own journal out of the real one: its records are a different experiment
     # (fewer pairs) and its checkpoints are not meant to be promoted or resumed into.
     journal = None if (args.fresh or args.limit) else Path(args.epoch_dir) / JOURNAL_NAME
+
+    if args.status:
+        # Same fingerprint the trainer computes, from the same inputs, so a journal this reports as
+        # empty is one the trainer would also refuse to resume — the alternative is a status
+        # command that says 5/9 about an experiment the next run will start over from zero.
+        mining = _mining_meta()
+        fingerprint = _fingerprint(
+            corpus_hash=corpus.hash(), chunking_hash=corpus.chunking_hash(), seed=args.seed,
+            epochs=args.epochs, hard_negatives=args.hard_negatives, lr=LEARNING_RATE,
+            pairs=len(pairs), batch_sizes=batch_sizes,
+            mining_corpus_hash=mining.get("corpus_hash"),
+        )
+        done_by_batch = _journal_read(journal, fingerprint) if journal is not None else {}
+        banked, total = _banked(journal, fingerprint, batch_sizes, args.epochs)
+        print(f"\nstatus     {banked}/{total} epochs banked in {journal} "
+              f"under fingerprint {fingerprint}")
+        print(_sweep_grid(done_by_batch, batch_sizes, args.epochs))
+        if banked == 0 and journal is not None and journal.exists():
+            print("           the journal exists but owns none of this experiment — the corpus, "
+                  "the pairs, the sweep or this file's source has changed since those rows were "
+                  "written, and they describe a different run.")
+        return 0
 
     result = run(
         corpus, dev_qs,
@@ -1426,9 +1475,22 @@ def main() -> int:
         ood_max_passages=args.ood_max_passages,
         epoch_root=Path(args.epoch_dir),
         promote=not args.limit,
-        throttle=throttle, cooldown=cooldown,
+        throttle=throttle, cooldown=cooldown, threads=threads,
         grad_checkpointing=args.grad_checkpointing, journal=journal,
+        stop_after=args.stop_after,
     )
+
+    if result.get("partial"):
+        left = result["total"] - result["banked"]
+        print(f"\nstopped    {result['trained_this_run']} epoch(s) trained, "
+              f"{result['banked']}/{result['total']} banked in {journal} "
+              f"under fingerprint {result['fingerprint']}")
+        print(f"           {left} epoch(s) left. Run the same command again to continue; "
+              "the run that finishes the sweep promotes the winner and writes the table.")
+        print("           nothing promoted and no table written — see --stop-after in the module "
+              "docstring for why a partial sweep does not get one.")
+        return 0
+
     print()
     print(_markdown(result))
 
