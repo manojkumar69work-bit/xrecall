@@ -88,12 +88,40 @@ over more wall-clock so sustained draw drops. The idle is excluded from `train_s
 reported separately, because a timing column that silently included pacing would be worse than no
 timing column. `--gentle` is the laptop preset for both.
 
+`--stop-after N` is the third pacing knob and the only one that actually stops. It trains N new
+epochs, banks them in the journal, and exits without promoting or writing a table. Duty-cycling
+still asks a thin chassis for an unbroken hour; `make train-embed-step` asks it for one epoch and
+then gives the machine back. The fingerprint and the journal are the FULL sweep's either way, so
+legs accumulate across invocations and the last one writes the same table an uninterrupted run
+would have — with `resumed` true on the rows that were banked earlier, which is the honest way to
+say that `train_seconds` for those rows was measured on a cold laptop and the others were not.
+
+A stopped run deliberately writes no CSV. Batch size is a column in this deliverable, so a table
+built from the legs that happen to be finished is not a smaller sweep — it is a sweep that appears
+to have found nothing at 64.
+
+Throttling and stopping are alternatives, not a stack. `--throttle` spreads one unbroken hour of
+load thinner; `--stop-after 1` replaces the hour with ten minutes and an exit, which is the
+stronger of the two — so `make train-embed-step` runs at full rate and `make train-embed-gentle`
+duty-cycles, and neither does both.
+
+KNOWING WHERE IT IS
+-------------------
+An epoch is ten to twenty minutes during which the only thing that used to be printed was the line
+at the end of it. `--status` (`make train-progress`) prints the sweep grid without loading a model,
+and every run prints it before training as well as a live step counter with an ETA during the
+epoch. The status grid is computed from the same fingerprint the trainer resumes on, so a journal
+it reports as owning nothing is a journal the trainer will also ignore — which is the only cheap
+moment to discover that an edit to this file invalidated nine epochs of work.
+
 Usage
 -----
 python -m scripts.train_embed
 python -m scripts.train_embed --gentle                                 # laptop-friendly pacing
 python -m scripts.train_embed --limit 64 --epochs 1 --batch-sizes 16   # smoke run, writes nothing
 python -m scripts.train_embed --batch-sizes 32 --epochs 2 --gentle     # cheap but still a sweep
+python -m scripts.train_embed --stop-after 1 --threads max              # one epoch, then exit
+python -m scripts.train_embed --status                                 # where the sweep is; trains nothing
 python -m scripts.train_embed --fresh                                  # ignore the journal
 python -m scripts.train_embed --ood-dir data/ood/scifact
 """
@@ -104,6 +132,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 import random
 import shutil
 import sys
@@ -168,6 +197,10 @@ EPOCH_CACHE_DIR = "indexes/train-embed"  # vector caches for checkpoints that ar
 #   --resume       never pay for the same epoch twice; a killed run used to lose every epoch
 #   --throttle R   sleep R x step_time after each step, duty-cycling the GPU at identical total work
 #   --cooldown S   idle S seconds after each epoch, so the chassis can actually dissipate
+#   --stop-after N train N new epochs and exit; the journal makes the next run continue the sweep
+#
+# --throttle and --stop-after are alternatives. Stopping after one epoch already hands the chassis
+# back before it heat-soaks, and duty-cycling on top of that only stretches the burst it replaced.
 JOURNAL_NAME = "journal.jsonl"          # one line per finished epoch, appended as it finishes
 STATE_NAME = "state-b{batch_size}.pt"   # optimizer/scheduler/RNG, overwritten each epoch
 
