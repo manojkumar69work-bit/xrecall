@@ -532,14 +532,20 @@ def _journal_read(path: Path, fingerprint: str) -> dict[int, list[dict]]:
 def train_one(corpus, dev_qs, *, batch_size: int, epochs: int, pairs: list[Pair],
               hard_negatives: int, device: str, seed: int, epoch_root: Path,
               cache_dir: str, base_dev: dict, lr: float = LEARNING_RATE,
-              throttle: float = 0.0, cooldown: float = 0.0,
+              throttle: float = 0.0, cooldown: float = 0.0, sweep: dict | None = None,
               grad_checkpointing: str = "auto", journal: Path | None = None,
-              fingerprint: str = "", done: list[dict] | None = None) -> list[dict]:
+              fingerprint: str = "", done: list[dict] | None = None,
+              budget: dict | None = None) -> list[dict]:
     """Train at one batch size, scoring dev after every epoch. Returns one record per epoch.
 
     `done` is the contiguous run of epochs already recorded in the journal for this batch size.
     Those are returned as they were measured and never retrained: the expensive half of this script
     is idempotent, so a run that died at epoch 5 of 9 costs five epochs on the retry, not fourteen.
+
+    `budget` is `--stop-after`'s remaining epoch count, shared by every leg of one invocation and
+    decremented only by an epoch this run actually trained — a leg returned whole from the journal
+    costs nothing and does not spend it. It is checked AFTER the journal write, so the epoch a
+    stopped run paid for is one the next run inherits rather than one it repeats.
     """
     import torch
     from sentence_transformers import SentenceTransformer
@@ -650,6 +656,7 @@ def train_one(corpus, dev_qs, *, batch_size: int, epochs: int, pairs: list[Pair]
         started = time.time()
         idle = 0.0
         losses_seen: list[float] = []
+        progress = _Progress(f"batch {batch_size:>3} epoch {epoch}", len(batches))
         for batch in batches:
             step_started = time.time()
             columns = [
@@ -682,11 +689,19 @@ def train_one(corpus, dev_qs, *, batch_size: int, epochs: int, pairs: list[Pair]
                 pause = (time.time() - step_started) * throttle
                 time.sleep(pause)
                 idle += pause
+            # Running mean rather than the last step's loss: the instantaneous value on a
+            # contrastive batch swings enough to look like divergence every few steps.
+            progress.update(len(losses_seen), sum(losses_seen) / len(losses_seen))
+        progress.draw()
         train_seconds = time.time() - started - idle
 
         checkpoint = epoch_root / f"bge-small-en-v1.5-ft-b{batch_size}-e{epoch}"
         model.eval()
         _save(model, checkpoint)
+
+        print(f"   batch {batch_size:>3} epoch {epoch}: scoring on dev — re-embedding "
+              f"{len(corpus.passages)} passages with the new checkpoint, then "
+              f"{len(dev_qs)} queries")
 
         # THE number this loop is steered by, and it comes from the evaluator, not from here.
         scored, described = evaluate(corpus, dev_qs, "dense_ft",
@@ -715,9 +730,13 @@ def train_one(corpus, dev_qs, *, batch_size: int, epochs: int, pairs: list[Pair]
             "families": {f: round(row[SELECTION_METRIC], 4)
                          for f, row in scored["families"].items()},
         })
+        if sweep is not None:
+            sweep["done"] += 1
+        position = f"  [sweep {sweep['done']}/{sweep['total']}]" if sweep is not None else ""
         print(f"   batch {batch_size:>3} epoch {epoch}: loss {records[-1]['train_loss']:.4f}  "
               f"dev {SELECTION_METRIC} {records[-1][f'dev_{SELECTION_METRIC}']:.4f}  "
-              f"({records[-1]['dev_delta']:+.4f} vs base)  {train_seconds:.0f}s train")
+              f"({records[-1]['dev_delta']:+.4f} vs base)  {train_seconds:.0f}s train"
+              f"{position}")
 
         # State before journal, never the other way round: the journal is what the next run trusts,
         # so it must not claim an epoch whose optimizer state was not durable yet.
@@ -732,6 +751,11 @@ def train_one(corpus, dev_qs, *, batch_size: int, epochs: int, pairs: list[Pair]
                 "epochs": epochs,
             }, state_path)
             _journal_append(journal, fingerprint, records[-1])
+
+        if budget is not None:
+            budget["remaining"] -= 1
+            if budget["remaining"] <= 0:
+                break   # no cooldown on the way out: the process exiting is the cooldown
 
         if cooldown > 0 and epoch < epochs:
             _empty_cache(device)
