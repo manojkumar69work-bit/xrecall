@@ -970,10 +970,18 @@ def run(corpus, dev_qs, *, pairs: list[Pair], batch_sizes: tuple[int, ...], epoc
         batch_sizes=tuple(batch_sizes), mining_corpus_hash=mining.get("corpus_hash"),
     )
     done_by_batch = _journal_read(journal, fingerprint) if journal is not None else {}
-    if done_by_batch:
-        banked = sum(min(len(v), epochs) for v in done_by_batch.values())
-        print(f"── resuming ── {banked}/{len(batch_sizes) * epochs} epochs already in "
-              f"{journal} under fingerprint {fingerprint}")
+    banked = sum(min(len(v), epochs) for v in done_by_batch.values())
+    total = len(batch_sizes) * epochs
+    # Printed at 0 as well as above it. A run that resumes nothing and a run whose journal was
+    # invalidated look identical from the first training line onwards, and the difference is nine
+    # epochs of work — so the count is stated before any of it is spent, not inferred afterwards.
+    if journal is None:
+        print(f"── sweep ── 0/{total} epochs banked (journal off: --fresh or --limit)")
+    else:
+        print(f"── sweep ── {banked}/{total} epochs banked in {journal} "
+              f"under fingerprint {fingerprint}")
+        print(_sweep_grid(done_by_batch, batch_sizes, epochs))
+    sweep = {"done": banked, "total": total}
 
     print(f"── base checkpoint ── {BASE_EMBED_MODEL} on {device}")
     base_scored, _ = evaluate(corpus, dev_qs, "dense_base")
@@ -983,16 +991,33 @@ def run(corpus, dev_qs, *, pairs: list[Pair], batch_sizes: tuple[int, ...], epoc
     print(f"   dev {SELECTION_METRIC} {base_dev[SELECTION_METRIC]:.4f}  "
           f"recall@20 {base_dev['recall@20']:.4f}")
 
+    budget = {"remaining": stop_after} if stop_after else None
     records: list[dict] = []
+    stopped_early = False
     for batch_size in batch_sizes:
+        if budget is not None and budget["remaining"] <= 0:
+            stopped_early = True
+            break
         print(f"\n── training at batch {batch_size} ──")
-        records += train_one(
+        leg = train_one(
             corpus, dev_qs, batch_size=batch_size, epochs=epochs, pairs=pairs,
             hard_negatives=hard_negatives, device=device, seed=seed, epoch_root=epoch_root,
             cache_dir=EPOCH_CACHE_DIR, base_dev=base_dev, throttle=throttle, cooldown=cooldown,
             grad_checkpointing=grad_checkpointing, journal=journal, fingerprint=fingerprint,
-            done=done_by_batch.get(batch_size),
+            done=done_by_batch.get(batch_size), budget=budget, sweep=sweep,
         )
+        records += leg
+        # A short leg means the budget ran out inside it. Checked here as well as at the top,
+        # because a leg stopped at epoch 2 of 3 leaves this sweep incomplete even when it was the
+        # last batch size, and the difference is invisible from the loop counter alone.
+        if len(leg) < epochs:
+            stopped_early = True
+            break
+
+    if stopped_early:
+        banked, total = _banked(journal, fingerprint, batch_sizes, epochs)
+        return {"partial": True, "banked": banked, "total": total, "fingerprint": fingerprint,
+                "trained_this_run": sum(1 for r in records if not r.get("resumed"))}
 
     best = max(records, key=lambda r: r[f"dev_{SELECTION_METRIC}"])
     # The pitfall-10 tell, reported rather than assumed: at the winning batch size, did the loss
@@ -1041,6 +1066,7 @@ def run(corpus, dev_qs, *, pairs: list[Pair], batch_sizes: tuple[int, ...], epoc
     overall = {
         "base_model": BASE_EMBED_MODEL,
         "device": device,
+        "torch_cpu_threads": threads,
         "pairs_loaded": len(pairs),
         "questions_represented": len({p.question_id for p in pairs}),
         "hard_negatives_per_anchor": hard_negatives,
@@ -1193,7 +1219,8 @@ def _markdown(result: dict) -> str:
         # across runs — but a reader still needs to know a laptop run was duty-cycled, because a
         # thermally throttled leg is slow for a reason that is not its batch size.
         (f"Pacing: throttle {o['throttle']:.2f}, cooldown {o['cooldown_seconds']:.0f}s, "
-        f"gradient checkpointing `{o['grad_checkpointing']}`. "
+        f"gradient checkpointing `{o['grad_checkpointing']}`, "
+        f"{o.get('torch_cpu_threads', 'default')} torch CPU threads. "
         + (f"{o['epochs_resumed']} of {len(records)} epochs were resumed from a previous run's "
            "journal rather than retrained. " if o["epochs_resumed"] else "")
         + (f"`train s` excludes {o['idle_seconds_total']:.0f}s of deliberate idle."
