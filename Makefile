@@ -1,4 +1,4 @@
-.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle graph graph-sweep judgments rerank-pairs distill-rerank eval bench bridge clean
+.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle train-embed-step train-progress graph graph-sweep judgments rerank-pairs distill-rerank eval bench bridge clean
 
 install:
 	pip install -e ".[retrieval,train,distill,dev]"
@@ -44,6 +44,43 @@ train-embed:
 # wall-clock. Every finished epoch is journalled either way, so a killed run resumes where it died.
 train-embed-gentle:
 	python -m scripts.train_embed --gentle
+
+# Same sweep again, one epoch per invocation, AND duty-cycled. The journal and the
+# fingerprint are the full sweep's, so each run continues where the last one stopped and the run
+# that finishes the ninth epoch promotes the winner and writes results/embed_training.csv. Every
+# run before that writes nothing but the journal, on purpose: batch size is a column here, and a
+# table built from the legs that finished first is a sweep that appears to have found nothing at 64.
+#
+# --gentle AND --stop-after, which looks redundant and is not. The two knobs answer different
+# halves of the same problem: --stop-after bounds how long the machine is asked to work, and
+# --throttle bounds how hard it is asked to work while it does. Dropping the throttle on the
+# theory that a short burst cannot heat-soak was tried on 2026-09-05 and measured, and the burst
+# heat-soaks about eight minutes in:
+#
+#   step  1   2.6s/step        step 46  13.6s/step
+#   step 23   4.4s/step        step 59  23.0s/step average, ~56s/step instantaneous
+#
+# Monotonic, still climbing at 44% of one epoch, and NOT memory — free RAM went 14% -> 26% -> 18%
+# across those same samples while the step time only ever rose. A throttled epoch holds ~3.9s/step
+# to the end and finishes in about nine minutes; the unthrottled one was extrapolating past
+# seventy. The 1.5x the throttle costs on paper buys back a 20x it prevents in practice.
+#
+# No --threads, and that one was measured too. torch takes 4 threads by default on this M4, which
+# is exactly its performance-core count; --threads max raises it to 10 by adding the six
+# efficiency cores, and every parallel op then waits on the slowest of them. The fine-tune runs on
+# MPS regardless: CPU threads were never the bottleneck they looked like, and raising them only
+# brought the decay forward. Left at the default, which is the fast setting here.
+#
+# -u because this target's whole point is being watched: piped to a log or a tee, block-buffered
+# stdout hides the progress line until the process exits, which looks exactly like a stall.
+train-embed-step:
+	python -u -m scripts.train_embed --gentle --stop-after 1
+
+# Where the sweep is, without training anything. Reads the journal under the same fingerprint the
+# trainer computes, so an experiment this reports as 0/9 is one the trainer would also start over —
+# which is the case worth knowing about before spending an evening on it.
+train-progress:
+	python -m scripts.train_embed --status
 
 # Public BEIR sets for the forgetting check (Part 5) and the transfer check (Part 10). Downloads
 # into data/ood/, which is gitignored — data/ood/*/meta.json records which version was fetched.
