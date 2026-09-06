@@ -365,6 +365,81 @@ def _features(model, texts: list[str], prompt: str | None = None) -> dict:
     return {k: (v.to(model.device) if torch.is_tensor(v) else v) for k, v in encoded.items()}
 
 
+def _threads(requested: str | None) -> int:
+    """Set and return torch's CPU thread count, which on Apple silicon defaults to the P-cores only.
+
+    Not the knob it looks like: the fine-tune itself runs on MPS, so what widening this actually
+    buys is tokenization, batch assembly and the CPU half of the corpus re-embed — a few percent,
+    not a multiple. `--throttle` is what moves this loop's wall-clock, and it is reported next to
+    the timing column for that reason. Recorded anyway, because `train_seconds` is a deliverable
+    column and two legs measured at different thread counts are not comparable down it.
+    """
+    import torch
+
+    if requested in (None, "", "default"):
+        return torch.get_num_threads()
+    want = (os.cpu_count() or torch.get_num_threads()) if requested == "max" else int(requested)
+    torch.set_num_threads(max(1, want))
+    return torch.get_num_threads()
+
+
+def _hms(seconds: float) -> str:
+    seconds = int(max(0.0, seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m{seconds % 60:02d}s"
+    return f"{seconds // 3600}h{(seconds % 3600) // 60:02d}m"
+
+
+class _Progress:
+    """A live step counter for the training loop, because a silent quarter of an hour looks broken.
+
+    The loop used to print one line per epoch and nothing in between, which on this corpus is ten
+    to twenty minutes of no output — indistinguishable from a hang, and a run you cannot tell from
+    a hang is a run you kill. The ETA is extrapolated from the steps that have already run, so it
+    includes whatever the throttle is adding rather than quoting an unpaced number the run will
+    miss.
+
+    Redraws in place on a terminal and appends one line every `line_every` seconds when it is not
+    one, so piping this to a log file leaves a readable history instead of a wall of overwrites.
+    """
+
+    def __init__(self, label: str, total: int, *, tty: bool | None = None,
+                 redraw_every: float = 0.5, line_every: float = 30.0):
+        self.label = label
+        self.total = max(1, total)
+        self.tty = sys.stdout.isatty() if tty is None else tty
+        self.every = redraw_every if self.tty else line_every
+        self.started = time.time()
+        # Zero rather than `started`, so the FIRST step draws immediately instead of after the
+        # interval. That line is the one worth having: it is the proof that a step completed at
+        # all, and step 1 is where an out-of-memory or a bad batch actually lands.
+        self.last = 0.0
+        self.step = 0
+        self.loss: float | None = None
+
+    def update(self, step: int, loss: float | None) -> None:
+        self.step = step
+        self.loss = loss
+        now = time.time()
+        if now - self.last < self.every:
+            return
+        self.last = now
+        self.draw(end="\r" if self.tty else "\n")
+
+    def draw(self, *, end: str = "\n") -> None:
+        elapsed = time.time() - self.started
+        per_step = elapsed / max(1, self.step)
+        loss = f"loss {self.loss:.4f}  " if self.loss is not None else ""
+        line = (f"   {self.label}  step {self.step:>4}/{self.total} "
+                f"{self.step / self.total:>4.0%}  {loss}{per_step:.2f}s/step  "
+                f"elapsed {_hms(elapsed)}  eta {_hms(per_step * (self.total - self.step))}")
+        # Padded because \r only moves the cursor; without it a shorter line leaves the tail of
+        # the longer one behind and the ETA appears to have two values at once.
+        print(f"{line:<100}", end=end, flush=True)
+
+
 # --------------------------------------------------------------------------------------
 # The journal — what makes a killed run cost the epochs it finished and nothing more
 # --------------------------------------------------------------------------------------
