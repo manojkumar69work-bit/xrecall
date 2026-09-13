@@ -194,8 +194,22 @@ def set_f1(predicted, gold) -> tuple[float, float, float]:
 
 
 def exact_match(predicted, gold) -> bool:
-    """Family 6 (boolean + citations). The citation half is scored by citation_prf below."""
-    raise NotImplementedError
+    """Family 6 (boolean + citations). The citation half is scored by citation_prf below.
+
+    The type is checked, not just the value. In Python `True == 1` and `False == 0`, so an
+    answerer that returned 1 for "yes" would score correct here and an answerer that
+    returned the string "yes" would score wrong — the same intent, two different marks,
+    decided by a formatting choice nobody wrote down. Requiring `bool` against a `bool` gold
+    makes the answer format a decision instead of an accident.
+
+    Family 6's end-to-end number is this AND the citations, reported side by side: "can we
+    deploy billing during the freeze?" answered correctly while citing the wrong clause is a
+    guess that happened to land, and the freeze-exception clause is in the gold fact set
+    precisely so that shows.
+    """
+    if isinstance(gold, bool) or isinstance(predicted, bool):
+        return isinstance(predicted, bool) and isinstance(gold, bool) and predicted == gold
+    return predicted == gold
 
 
 # --------------------------------------------------------------------------------------
