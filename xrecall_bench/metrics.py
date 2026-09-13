@@ -109,6 +109,32 @@ def mrr(retrieved: list[str], gold: set[str]) -> float:
 
 # --------------------------------------------------------------------------------------
 # Layer 2 — end-to-end (per family, by answer type)
+#
+# Which metric a family gets is not a choice made here: `questions.ANSWER_TYPE` already
+# declares it, and this layer switches on that. Two places to decide that family 6 is a
+# boolean is one place for the generator and the scorer to disagree about what the answer
+# even is — and that disagreement reads as a model failure, not as a bug.
+#
+# Every scorer below is judge-free. That is the whole reason the fact table exists: six of
+# the eight families have answers that are entity ids, change ids, dates or a boolean, and
+# an LLM judge in the headline number would throw away provenance that was built on purpose
+# (pitfall 11). Family 7's prose summary is the single exception and it does not live here —
+# it is a separate flagged column in run_eval, never folded into these numbers.
+# --------------------------------------------------------------------------------------
+
+# What `retrieval/answer.py:answer()` returns, spelled once. Validated rather than trusted:
+# a prediction missing `cited_passage_ids` would otherwise score as an answer that cited
+# nothing, which is a grounding failure the answerer never actually committed.
+PREDICTION_KEYS = ("answer", "cited_passage_ids", "abstained")
+
+# Keys that must NEVER appear in a prediction reaching this layer. A judged score arriving
+# here would be averaged into the headline by the next honest-looking line of aggregation
+# code, and pitfall 11 is exactly that line. Refused loudly instead.
+JUDGED_KEYS = ("judged_score", "judge", "judge_score", "llm_score")
+
+
+# --------------------------------------------------------------------------------------
+# Layer 2 — end-to-end (per family, by answer type)
 # --------------------------------------------------------------------------------------
 
 def set_f1(predicted: set, gold: set) -> tuple[float, float, float]:
