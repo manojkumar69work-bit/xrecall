@@ -393,3 +393,107 @@ def false_abstain_rate(predictions, questions) -> float:
         return 0.0
     abstained = sum(1 for q in answerable if _prediction_for(predictions, q)["abstained"])
     return abstained / len(answerable)
+
+
+# --------------------------------------------------------------------------------------
+# The dispatcher — one question, one prediction, every layer that applies to it
+#
+# run_eval aggregates these per family. It is the only invoker; this is the only place the
+# per-family metric choice is made.
+# --------------------------------------------------------------------------------------
+
+def end_to_end(question, prediction: dict, corpus) -> dict:
+    """Score one prediction against one question, at whatever layers its family supports.
+
+    Returns a flat dict so a row of `results/` is a dict lookup and not an unpacking
+    convention. `score` is the family's headline end-to-end number; the P/R/F1 and grounding
+    columns travel beside it, never instead of it.
+
+    Three routing rules, each of which is a claim the table would otherwise get wrong:
+
+      - Family 8 is NOT scored here. Its correct answer is an abstention, which is a
+        set-level property (precision needs the answerable questions too), so it routes to
+        `abstention_prf` and this returns `score=None` with `scored_by` saying where it went.
+      - An abstention on an ANSWERABLE question scores 0.0. It is a miss, not an exclusion —
+        excluding it would let a system raise its average by refusing the questions it finds
+        hard, which is the failure `false_abstain_rate` exists to catch and which must not
+        also be rewarded here.
+      - For `passage_set` families the answer IS the passage set, so the end-to-end recall
+        and the citation recall are the same number by construction. It is computed once and
+        both columns point at it, rather than computed twice and left to drift.
+    """
+    missing = [k for k in PREDICTION_KEYS if k not in prediction]
+    if missing:
+        raise ValueError(f"prediction for {question.question_id} is missing {missing}")
+    judged = [k for k in JUDGED_KEYS if k in prediction]
+    if judged:
+        raise ValueError(
+            f"prediction for {question.question_id} carries {judged}: a judged score must stay "
+            f"in its own flagged column and never reach the end-to-end layer (pitfall 11)")
+
+    answer_type = ANSWER_TYPE[question.family]
+    cited = prediction["cited_passage_ids"]
+    gold_passages = corpus.relevant_passages(question)
+    row = {
+        "question_id": question.question_id,
+        "family": question.family,
+        "answer_type": answer_type,
+        "abstained": bool(prediction["abstained"]),
+        "scored_by": "end_to_end",
+        "score": None,
+        "precision": None,
+        "recall": None,
+        "f1": None,
+        "citation_precision": None,
+        "citation_recall": None,
+        "citation_f1": None,
+        "unsupported_claim_rate": None,
+        "ids_only_f1": None,
+        "answer_value_match": None,
+    }
+
+    if answer_type == "abstain":
+        row["scored_by"] = "abstention_prf"
+        return row
+
+    if row["abstained"]:
+        row.update(score=0.0, precision=0.0, recall=0.0, f1=0.0)
+        return row
+
+    if gold_passages:
+        c_p, c_r, c_f1 = citation_prf(cited, gold_passages)
+        row.update(citation_precision=c_p, citation_recall=c_r, citation_f1=c_f1)
+    if prediction.get("claims") is not None:
+        row["unsupported_claim_rate"] = unsupported_claim_rate(
+            prediction["claims"], cited, corpus)
+
+    if answer_type == "passage_set":
+        # Same number, computed once. Families 1 and 2 are answered BY the passage set.
+        row.update(
+            score=row["citation_recall"],
+            precision=row["citation_precision"],
+            recall=row["citation_recall"],
+            f1=row["citation_f1"],
+        )
+        # Family 2 also carries a scalar gold answer — the threshold or rotation that
+        # separates the right service's runbook from its near-identical siblings. Free to
+        # check and judge-free, so it is reported; it is not the headline, because the spec
+        # scores families 1 and 2 by passage recall and the two families must stay
+        # comparable to each other.
+        if question.gold_answer is not None:
+            row["answer_value_match"] = exact_match(prediction["answer"], question.gold_answer)
+        return row
+
+    if answer_type == "boolean_with_citations":
+        match = exact_match(prediction["answer"], question.gold_answer)
+        row.update(score=float(match), answer_value_match=match)
+        return row
+
+    p, r, f1 = set_f1(prediction["answer"], question.gold_answer)
+    row.update(score=f1, precision=p, recall=r, f1=f1)
+    if answer_type == "item_set_with_status":
+        # The diagnostic that separates "did not find the action items" from "found them and
+        # got the statuses wrong". See `_as_item_set`.
+        row["ids_only_f1"] = set_f1(
+            _ids_only(prediction["answer"]), _ids_only(question.gold_answer))[2]
+    return row
