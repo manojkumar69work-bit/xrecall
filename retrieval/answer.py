@@ -610,3 +610,92 @@ def _extract_scalar(question: str, passages: list[str], corpus, field: str) -> t
                 return (int(value) if field == "threshold" else value), [pid]
     return None, []
 
+
+def _verify_extraction(value, cited: list[str], corpus) -> bool:
+    """Every returned value must be findable in a cited passage.
+
+    An extractor cannot hallucinate, but it can cite the wrong passage for a value it read
+    somewhere else, and that would quietly inflate citation precision while looking like a
+    grounded answer. Checked here so the claim "the citations are where the answer came from"
+    is enforced rather than asserted. Booleans are exempt: `True` is a conclusion drawn from a
+    window comparison, not a string in a document.
+    """
+    if value is None or isinstance(value, bool):
+        return True
+    values = (list(value.keys()) if isinstance(value, dict)
+              else list(value) if isinstance(value, (list, tuple, set)) else [value])
+    blob = " ".join(corpus.passages[pid].text for pid in cited if pid in corpus.passages)
+    return all(str(v) in blob for v in values)
+
+
+# --------------------------------------------------------------------------------------
+# The answerer
+# --------------------------------------------------------------------------------------
+
+def answer(question: str, passages: list[str], corpus, *,
+           threshold: float | None = ABSTAIN_THRESHOLD) -> dict:
+    """Return {answer, cited_passage_ids, abstained} — plus the fields the eval row wants.
+
+    `passages` is the retriever's ranked passage ids. The signature takes the corpus because
+    extraction needs passage TEXT, and passing the text in instead would let the citations and
+    the strings they were read from come from two different places.
+
+    Abstains in two cases, and reports which: the evidence score fell below a TUNED threshold,
+    or extraction came back empty for a family whose answer is not the passage set. The second
+    is not a policy — it is the answerer having nothing to say — and it is the only one active
+    before `tune_abstention` has run.
+    """
+    routed = route(question)
+    scored_as = SCORED_AS[routed]
+    value, cited, unfiltered = None, [], 0
+
+    if routed == "scalar_threshold":
+        value, cited = _extract_scalar(question, passages, corpus, "threshold")
+    elif routed == "scalar_rotation":
+        value, cited = _extract_scalar(question, passages, corpus, "rotation")
+    elif routed.startswith("service_id_set:"):
+        value, cited = _extract_services(question, passages, corpus, routed.split(":")[1])
+    elif routed == "change_id_set":
+        value, cited = _extract_changes(question, passages, corpus)
+    elif routed == "incident_id_set":
+        value, cited = _extract_incidents(question, passages, corpus)
+    elif routed == "item_set_with_status":
+        value, cited, unfiltered = _extract_action_items(question, passages, corpus)
+    elif routed == "boolean_with_citations":
+        value, cited = _extract_policy(question, passages, corpus)
+
+    if scored_as == "passage_set":
+        # The answer IS the passage set; the scalar (family 2) rides along. The budget is what
+        # keeps the recall column from measuring k — see CITATION_BUDGET.
+        cited = list(passages[:CITATION_BUDGET])
+    elif not cited:
+        cited = list(passages[:CITATION_BUDGET])
+
+    empty = value is None or (hasattr(value, "__len__") and len(value) == 0)
+    low_evidence = should_abstain(question, passages, threshold, corpus=corpus)
+    abstained = bool(low_evidence or (scored_as != "passage_set" and empty))
+
+    if not _verify_extraction(value, cited, corpus):
+        raise AssertionError(
+            f"extracted {value!r} is not present in its cited passages {cited} — the citations "
+            f"and the extraction have come apart")
+
+    return {
+        "answer": None if abstained else value,
+        "cited_passage_ids": [] if abstained else cited,
+        "abstained": abstained,
+        # Claims carry the passage a value was read from, and no fact_id: mapping a value back
+        # to a fact means reading the fact table, which is the gold. `metrics` therefore counts
+        # them as unjudgeable rather than scoring an extractor against the labels it is being
+        # graded on — see the module docstring on why the strict rate is 0 here by construction.
+        "claims": [{"fact_id": None, "text": str(v), "source_passages": cited}
+                   for v in (value if isinstance(value, (list, tuple)) else
+                             list(value) if isinstance(value, dict) else
+                             [] if value is None else [value])] if not abstained else [],
+        "answer_type": routed,
+        "scored_as": scored_as,
+        "evidence": evidence_score(question, passages, corpus),
+        "abstained_on": "evidence" if low_evidence else ("no_extraction" if abstained else None),
+        "unfiltered_items": unfiltered,
+    }
+
