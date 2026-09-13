@@ -336,3 +336,68 @@ def tune_abstention(questions_, evidence: dict, grid=ABSTAIN_GRID) -> dict:
     return {"sweep": sweep, "best": best,
             "objective": "abstention f1, with the false-abstain rate reported beside it"}
 
+
+# --------------------------------------------------------------------------------------
+# Extraction. Each function sees only retrieved passage text.
+# --------------------------------------------------------------------------------------
+
+def _pretty_to_iso(text: str) -> str | None:
+    """"28 February 2025" -> "2025-02-28". The inverse of `questions._pretty`."""
+    match = re.match(r"(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})", text.strip())
+    if not match:
+        return None
+    day, month, year = match.groups()
+    if month.lower() not in MONTHS:
+        return None
+    return date(int(year), MONTHS.index(month.lower()) + 1, int(day)).isoformat()
+
+
+def _texts(passages: list[str], corpus) -> list[tuple[str, str]]:
+    """(passage_id, text) for the ids that resolve, in rank order."""
+    return [(pid, corpus.passages[pid].text) for pid in passages if pid in corpus.passages]
+
+
+def _service_graph(passages: list[str], corpus) -> tuple[dict, dict, dict]:
+    """Dependency edges and tiers, read off whatever service cards were retrieved.
+
+    Both directions are collected. A card states its own dependencies AND its own dependents,
+    so `payments-api depends on checkout-api` is an edge discoverable from either end — and
+    which end was retrieved is exactly what the graph row of the ablation changes.
+
+    A chunk with no `## service` header cannot be attributed to a service and is skipped
+    rather than guessed at; under structure-aware chunking the cards are whole, and if a
+    chunking change ever splits them this is where the family-3 number would fall.
+    """
+    depends_on: dict[str, set[str]] = {}
+    dependents: dict[str, set[str]] = {}
+    tiers: dict[str, int] = {}
+    for _pid, text in _texts(passages, corpus):
+        header = SERVICE_CARD.search(text)
+        if not header:
+            continue
+        sid = header.group(1)
+        tier = TIER.search(text)
+        if tier:
+            tiers[sid] = int(tier.group(1))
+        for pattern, forward in ((DEPENDS_ON, True), (DEPENDED_ON_BY, False)):
+            line = pattern.search(text)
+            if not line:
+                continue
+            for other in EDGE_ITEM.findall(line.group(1)):
+                upstream, downstream = (other, sid) if forward else (sid, other)
+                depends_on.setdefault(downstream, set()).add(upstream)
+                dependents.setdefault(upstream, set()).add(downstream)
+    return depends_on, dependents, tiers
+
+
+def _walk(edges: dict, start: str, hops: int) -> set[str]:
+    """Transitive closure to `hops`, excluding the starting service."""
+    reached: set[str] = set()
+    frontier = {start}
+    for _ in range(hops):
+        frontier = {n for node in frontier for n in edges.get(node, ())} - reached - {start}
+        if not frontier:
+            break
+        reached |= frontier
+    return reached
+
