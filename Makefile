@@ -1,4 +1,4 @@
-.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle train-embed-step train-progress graph graph-sweep judgments rerank-pairs distill-rerank eval bench bridge clean
+.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle train-embed-step train-progress graph graph-sweep judgments-check judgments rerank-pairs distill-rerank eval bench bridge clean
 
 install:
 	pip install -e ".[retrieval,train,distill,dev]"
@@ -103,9 +103,18 @@ graph-sweep:
 	python -m eval.run_eval --configs hybrid_rrf,hybrid_rrf_graph --split dev --retrieval-only \
 		--graph-sweep --out graph_sweep.csv
 
-# Part 6 — teacher listwise judgments (runs the gold-agreement check on 100 queries first)
+# Part 6 — the gold-agreement gate on its own: 100 queries, writes results/teacher_agreement.{csv,md}
+# and not one judgment. It is per-TEACHER, so run it again for any model or provider you are
+# thinking of swapping in — an agreement rate collected from glm says nothing about qwen.
+judgments-check:
+	python -m scripts.collect_judgments --provider cavoti --model glm-5.3-flash --check-only
+
+# Part 6 — teacher listwise judgments (runs the gold-agreement check on 100 queries first).
+# The provider and model are spelled out rather than left to the script's defaults, because this
+# line is the record of what produced data/teacher_judgments.jsonl. Resume is the output file, so
+# re-running after a provider outage picks up the queries it missed.
 judgments:
-	python -m scripts.collect_judgments
+	python -m scripts.collect_judgments --provider cavoti --model glm-5.3-flash
 
 # Part 6 — the reranker's training set, before any training. Turns the listwise judgments into
 # pairs weighted by how much swapping each would move nDCG@10, and gates on the one number that
