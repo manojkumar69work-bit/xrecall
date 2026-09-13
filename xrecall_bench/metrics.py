@@ -240,14 +240,64 @@ def citation_prf(cited: list[str], gold: set[str]) -> tuple[float, float, float]
     return precision, recall, f1
 
 
-def unsupported_claim_rate(claims: list[dict], cited: list[str], corpus) -> float:
+def unsupported_claims(claims: list[dict], cited: list[str], corpus) -> dict:
+    """The strict grounding check, with its denominator attached.
+
+    A claim is `{"fact_id": str | None, "text": str}`. Where `fact_id` is set, support is
+    decided by the fact table and nothing else: the claim is supported if any cited passage
+    carries that fact. That is the strict version the spec asks for, and it exists only
+    because provenance was built in — no entailment model, no judge, no prompt.
+
+    Three outcomes, counted separately because they are three different bugs:
+
+      - `unsupported` — the fact is real and no cited passage carries it. The answer asserted
+        something its own citations do not support. This is the number the rate reports.
+      - `unjudgeable` — no `fact_id`. Family 7's prose summary lands here and cannot be
+        checked without a judge, so it is excluded from the rate and counted instead. A rate
+        that quietly averaged prose in would be an LLM judge in the headline wearing a
+        percentage sign.
+      - `unknown_fact_id` — a `fact_id` the corpus does not have. Counted as unsupported,
+        because the claim cites a fact that does not exist, AND reported on its own line: it
+        is almost always a claim-extraction bug, and a bug is not a grounding result.
+    """
+    cited_set = set(cited)
+    unsupported = unjudgeable = unknown = 0
+    for claim in claims:
+        fact_id = claim.get("fact_id")
+        if fact_id is None:
+            unjudgeable += 1
+            continue
+        fact = corpus.facts.get(fact_id)
+        if fact is None:
+            unknown += 1
+            unsupported += 1
+            continue
+        if not cited_set & set(fact.passage_ids):
+            unsupported += 1
+    checkable = len(claims) - unjudgeable
+    return {
+        "claims": len(claims),
+        "checkable": checkable,
+        "unsupported": unsupported,
+        "unjudgeable": unjudgeable,
+        "unknown_fact_ids": unknown,
+        "rate": unsupported / checkable if checkable else None,
+    }
+
+
+def unsupported_claim_rate(claims: list[dict], cited: list[str], corpus) -> float | None:
     """Fraction of claims in the answer not entailed by any cited passage.
 
     Because provenance exists, the STRICT version is computable for the structured families
-    without a judge: does the claimed fact appear in the fact table for those passages? Use the
-    strict version wherever the family allows it, and flag the rest.
+    without a judge: does the claimed fact appear in the fact table for those passages? Use
+    the strict version wherever the family allows it, and flag the rest.
+
+    Returns `None` — not 0.0 — when no claim was checkable. A rate over zero claims printed
+    as 0.0 reads as "nothing unsupported" when the honest statement is "nothing was checked",
+    and those two sentences belong in different columns. `unsupported_claims` carries the
+    denominator for the report; this is the thin wrapper that keeps the published name.
     """
-    raise NotImplementedError
+    return unsupported_claims(claims, cited, corpus)["rate"]
 
 
 # --------------------------------------------------------------------------------------
