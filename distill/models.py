@@ -98,14 +98,21 @@ PROVIDERS = {
         # FATAL_HTTP, so a collection pointed at a paid model here stops on query 1 rather than
         # writing 554 identical errors and reporting them as a teacher that failed everything.
         #
-        # It reports no cost, so a run collected here fills the judgment table and leaves the price
-        # column as NOT PRICED — see `summarize` in scripts/collect_judgments.py. It is also a
-        # relay rather than the model's vendor: `served_as` in the response is the only claim
-        # about what actually answered and none of it can be checked from here. That is why `name`
-        # carries the provider — a `cavoti:glm-5.3-flash` agreement row must never merge with the
-        # same model judged somewhere else.
+        # It DOES return a per-call `cost` — measured 2026-09-13, 1e-05 on a three-token reply and
+        # $0.0010 across the 100-query agreement gate. X-World's table says otherwise and was
+        # right when it was written; the flag is set from this measurement rather than inherited,
+        # which is why the two projects disagree. Read the number for what it is: the key carries a
+        # zero balance and the calls still succeed, so this is the relay's own accounting for the
+        # call, not money that left an account, and it is not the vendor's list price either.
+        # `prices=True` puts it in the report labelled as a measurement; suppressing a figure the
+        # provider actually returned would be the worse error, as long as nobody reads it as spend.
+        #
+        # Cavoti is a relay rather than the model's vendor: `served_as` in the response is the only
+        # claim about what actually answered and none of it can be checked from here. That is why
+        # `name` carries the provider — a `cavoti:glm-5.3-flash` agreement row must never merge
+        # with the same model judged somewhere else.
         Provider("cavoti", "https://cavoti.com/v1/chat/completions",
-                 "CAVOTI_API_KEY", prices=False),
+                 "CAVOTI_API_KEY", prices=True),
     )
 }
 
