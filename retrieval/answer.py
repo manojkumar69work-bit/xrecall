@@ -222,3 +222,117 @@ def route_accuracy(questions_) -> dict:
             1 for q in questions_ if metrics.ANSWER_TYPE[q.family] == "abstain"),
     }
 
+
+# --------------------------------------------------------------------------------------
+# Evidence and abstention
+#
+# ONE score, ONE threshold. The alternative — a phrase matcher for family 8's
+# plausible_but_absent mode plus a score for its nonexistent_entity mode — would be two knobs
+# that both have to be tuned and neither of which can be reported as "the" abstention policy.
+# --------------------------------------------------------------------------------------
+
+def _tokens(text: str) -> list[str]:
+    """Lowercased alphanumeric tokens, splitting identifiers apart.
+
+    `identity.drain_queue.primary` becomes {identity, drain, queue, primary} so a question
+    about working off a queue backlog can find its evidence in a runbook that never says the
+    word "queue" outside a topic name.
+    """
+    return [t for t in re.split(r"[^a-z0-9-]+", text.lower()) if t]
+
+
+def _content_tokens(text: str) -> set[str]:
+    return {t for t in _tokens(text) if t not in STOPWORDS and len(t) > 1}
+
+
+@lru_cache(maxsize=4)
+def _idf(corpus) -> dict[str, float]:
+    """Inverse document frequency over passages. Built from the corpus, never from labels.
+
+    An unseen token — the invented service in family 8's `nonexistent_entity` mode — gets the
+    maximum weight, which is the whole point: "checkout-relay" appearing nowhere is a much
+    stronger signal that the corpus cannot answer than "team" appearing everywhere is that it
+    can. A flat token-overlap score gets that backwards and abstains on nothing.
+    """
+    df: dict[str, int] = {}
+    for passage in corpus.passages.values():
+        for token in set(_tokens(passage.text)):
+            df[token] = df.get(token, 0) + 1
+    n = max(1, len(corpus.passages))
+    return {t: math.log(n / (1 + c)) for t, c in df.items()}
+
+
+def _max_idf(corpus) -> float:
+    return math.log(max(1, len(corpus.passages)) / 1)
+
+
+def evidence_score(question: str, passages: list[str], corpus) -> float:
+    """How much of the question the retrieved passages actually cover, in [0, 1].
+
+    IDF-weighted coverage against the BEST single passage rather than the union: a question is
+    answerable when some passage is about it, and a union over twenty passages can assemble
+    coverage out of twenty documents that each share one common word with the question.
+
+    This is the number `should_abstain` thresholds, and it is the only abstention signal in the
+    system. Retrieval SCORES are deliberately not used: they are not comparable between BM25,
+    dense and RRF, so a threshold tuned on one ablation row would mean something different on
+    the next one and the abstention column would move for reasons that are not abstention.
+    """
+    wanted = _content_tokens(question)
+    if not wanted:
+        return 0.0
+    idf = _idf(corpus)
+    ceiling = _max_idf(corpus)
+    weights = {t: idf.get(t, ceiling) for t in wanted}
+    total = sum(weights.values())
+    best = 0.0
+    for pid in passages:
+        passage = corpus.passages.get(pid)
+        if passage is None:
+            continue
+        present = set(_tokens(passage.text))
+        covered = sum(w for t, w in weights.items() if t in present)
+        best = max(best, covered / total)
+    return best
+
+
+def should_abstain(question: str, passages: list[str], threshold: float, *, corpus) -> bool:
+    """Family 8 — knowing the corpus does not contain the answer.
+
+    The threshold is tuned on DEV and reported on TEST, once (pitfall 13). Report abstention
+    P/R with the false-abstain rate on families 1-7, or the number means nothing —
+    `metrics.abstention_prf` returns the two together so they cannot be separated.
+
+    A `None` threshold means the tuning run has not happened yet and this abstains on nothing;
+    it does not mean "abstain never" as a policy.
+    """
+    if threshold is None:
+        return False
+    return evidence_score(question, passages, corpus) < threshold
+
+
+def tune_abstention(questions_, evidence: dict, grid=ABSTAIN_GRID) -> dict:
+    """Sweep the threshold on DEV and return the whole curve, not just the pick.
+
+    `evidence` is `{question_id: evidence_score}` — computed once by the caller over the dev
+    cohort, because recomputing it per grid point is the same number twenty-one times.
+
+    The chosen point maximises abstention F1, and the rows either side of it are reported so
+    the trade is visible: every point of abstention recall is bought with false abstentions on
+    families 1-7, and a table that shows only the argmax hides what it cost.
+    """
+    sweep = []
+    for threshold in grid:
+        predictions = {
+            q.question_id: {"answer": None, "cited_passage_ids": [],
+                            "abstained": evidence[q.question_id] < threshold}
+            for q in questions_
+        }
+        row = metrics.abstention_prf(predictions, questions_)
+        sweep.append({"threshold": threshold, **{
+            k: row[k] for k in ("precision", "recall", "f1", "false_abstain_rate")}})
+    scored = [r for r in sweep if r["f1"] is not None]
+    best = max(scored, key=lambda r: r["f1"]) if scored else None
+    return {"sweep": sweep, "best": best,
+            "objective": "abstention f1, with the false-abstain rate reported beside it"}
+
