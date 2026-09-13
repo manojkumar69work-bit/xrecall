@@ -112,7 +112,25 @@ MAX_DISAGREEMENT = 0.10
 # comparable pair. Below that it tells us nothing about the teacher.
 MIN_PAIRED_QUERIES = 30
 
-DEFAULT_MODEL = "qwen/qwen3-235b-a22b-instruct"
+# The teacher, and the provider that serves it. Both measured on 2026-09-13 rather than chosen,
+# because the two obvious defaults are dead ends on this account and a later run that rediscovered
+# that would waste a day:
+#
+#   - OpenRouter carries 0 credits, and below 10 credits its free tier is capped at 50 requests a
+#     day. This split is 554 queries, so the run dies at query 51 having written a partial
+#     judgment file that resume would happily treat as progress.
+#   - NVIDIA NIM serves `moonshotai/kimi-k3` and it ranks well — 9 clean orderings, 0 malformed,
+#     agreement 3 inverted pairs in 459 — and then returns HTTP 429 on everything after roughly
+#     the tenth query. It is a BURST limit, not the daily quota `exhausted_quota` catches, so the
+#     five retries back off into it and the collector logs a provider error per query. Usable only
+#     with pacing this script does not have.
+#
+# Cavoti's flash tier answers both. It is the same provider and key the laptop's other tooling is
+# pointed at, so the quota is shared and a run here competes with that. `qwen3.8-flash` is the
+# alternate teacher and takes ~5.7s a call against glm's ~2.3s; run the agreement gate on whichever
+# one is about to collect, because the gate's whole job is to be per-teacher.
+DEFAULT_MODEL = "glm-5.3-flash"
+DEFAULT_PROVIDER = "cavoti"
 OUT_PATH = "data/teacher_judgments.jsonl"
 
 SYSTEM = (
@@ -459,7 +477,7 @@ def main() -> int:
     ap.add_argument("--corpus", default="data/corpus")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--model", default=DEFAULT_MODEL)
-    ap.add_argument("--provider", default="openrouter")
+    ap.add_argument("--provider", default=DEFAULT_PROVIDER)
     ap.add_argument("--out", default=OUT_PATH)
     ap.add_argument("--results", default="results")
     ap.add_argument("--budget-usd", type=float,
