@@ -123,3 +123,102 @@ FREEZE_REASON = re.compile(r"^-\s+Reason:\s+(.+?)\s*$", re.MULTILINE)
 # "- An approved exception exists: **EXC-4401**."
 FREEZE_EXCEPTION = re.compile(r"An approved exception exists:\s+\*\*(EXC-\d+)\*\*")
 
+
+# --------------------------------------------------------------------------------------
+# Question forms. The router reads these and nothing else — see the module docstring.
+# --------------------------------------------------------------------------------------
+
+Q_PROCEDURE = re.compile(r"^What is the documented procedure to (?P<phrase>.+) on "
+                         r"(?P<service>[a-z][a-z0-9-]*)\?$")
+Q_DUP_THRESHOLD = re.compile(r"For (?P<service>[a-z][a-z0-9-]*) specifically, what number does "
+                             r"that procedure page at\?")
+Q_DUP_ESCALATION = re.compile(r"Which rotation does the (?P<service>[a-z][a-z0-9-]*) one tell "
+                              r"you to escalate to\?")
+Q_BLAST_RADIUS = re.compile(r"take (?P<service>[a-z][a-z0-9-]*) down for maintenance")
+Q_UPSTREAM = re.compile(r"Which services does (?P<service>[a-z][a-z0-9-]*) depend on")
+Q_TEMPORAL = re.compile(r"Between the (?P<start>.+?) and the (?P<end>.+?) incidents on "
+                        r"(?P<service>[a-z][a-z0-9-]*),")
+Q_CAUSAL = re.compile(r"^(?P<service>[a-z][a-z0-9-]*) is throwing (?P<signature>.+) again\.")
+Q_POLICY = re.compile(r"Can we ship a deploy to (?P<service>[a-z][a-z0-9-]*) today\?"
+                      r"(?:\s+Someone mentioned a (?P<reason>.+?) freeze)?")
+Q_SYNTHESIS = re.compile(r"List every action item raised by (?P<service>[a-z][a-z0-9-]*) "
+                         r"incidents between (?P<start>.+?) and (?P<end>.+?), and say")
+# Family 8's plausible_but_absent mode wears this shape. It routes to the SAME answer type as
+# the near-duplicate threshold question on purpose: the router must not be the thing that
+# catches it, or abstention would be measuring the generator's phrasing.
+Q_ABSENT_THRESHOLD = re.compile(r"What number does the runbook for (?P<phrase>.+) on "
+                                r"(?P<service>[a-z][a-z0-9-]*) page at\?")
+
+# (pattern, answer type). Order is the resolution order; the first match wins.
+ROUTES = (
+    (Q_PROCEDURE, "passage_set"),
+    (Q_DUP_THRESHOLD, "scalar_threshold"),
+    (Q_ABSENT_THRESHOLD, "scalar_threshold"),
+    (Q_DUP_ESCALATION, "scalar_rotation"),
+    (Q_BLAST_RADIUS, "service_id_set:dependents"),
+    (Q_UPSTREAM, "service_id_set:dependencies"),
+    (Q_TEMPORAL, "change_id_set"),
+    (Q_SYNTHESIS, "item_set_with_status"),
+    (Q_POLICY, "boolean_with_citations"),
+    (Q_CAUSAL, "incident_id_set"),
+)
+
+# What a routed answer type is scored as. The two scalar routes are near-duplicate questions,
+# which Part 3 scores by PASSAGE recall — the scalar rides along as `answer_value_match`.
+SCORED_AS = {
+    "passage_set": "passage_set",
+    "scalar_threshold": "passage_set",
+    "scalar_rotation": "passage_set",
+    "service_id_set:dependents": "service_id_set",
+    "service_id_set:dependencies": "service_id_set",
+    "change_id_set": "change_id_set",
+    "incident_id_set": "incident_id_set",
+    "boolean_with_citations": "boolean_with_citations",
+    "item_set_with_status": "item_set_with_status",
+}
+
+MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august",
+          "september", "october", "november", "december")
+
+# How far the dependency walk goes. Two, because that is what family 3 is generated at
+# (`questions._multi_hop` traverses 2 hops); the one-hop answer is a different question and
+# answering it would be a systematic miss on exactly the instances the family exists to test.
+MAX_HOPS = 2
+
+
+def route(question: str) -> str:
+    """Answer type for a question, from its text alone. Never from `question.family`.
+
+    Falls back to `passage_set` — returning the passages themselves — when nothing matches.
+    An unroutable question is a real outcome (a phrasing the generator changed, a hand-written
+    transfer-set question), and the fallback is the one answer that is never wrong about its
+    own type: here are the passages, decide for yourself.
+    """
+    for pattern, answer_type in ROUTES:
+        if pattern.search(question):
+            return answer_type
+    return "passage_set"
+
+
+def route_accuracy(questions_) -> dict:
+    """Router agreement with the true family, per family — a reported number, not an assumption.
+
+    Family 8 is excluded and counted: its questions are SUPPOSED to route to another family's
+    answer type, so scoring the router against `unanswerable` would call the design a bug.
+    """
+    hits: dict[str, list[int]] = {}
+    for q in questions_:
+        if metrics.ANSWER_TYPE[q.family] == "abstain":
+            continue
+        scored_as = SCORED_AS[route(q.text)]
+        hits.setdefault(q.family, []).append(int(scored_as == metrics.ANSWER_TYPE[q.family]))
+    per_family = {f: sum(v) / len(v) for f, v in sorted(hits.items())}
+    total = [x for v in hits.values() for x in v]
+    return {
+        "overall": sum(total) / len(total) if total else 0.0,
+        "by_family": per_family,
+        "n": len(total),
+        "excluded_unanswerable": sum(
+            1 for q in questions_ if metrics.ANSWER_TYPE[q.family] == "abstain"),
+    }
+
