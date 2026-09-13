@@ -133,13 +133,64 @@ PREDICTION_KEYS = ("answer", "cited_passage_ids", "abstained")
 JUDGED_KEYS = ("judged_score", "judge", "judge_score", "llm_score")
 
 
-# --------------------------------------------------------------------------------------
-# Layer 2 — end-to-end (per family, by answer type)
-# --------------------------------------------------------------------------------------
+def _as_item_set(answer) -> set:
+    """Shape a family's answer into the set the F1 is computed over.
 
-def set_f1(predicted: set, gold: set) -> tuple[float, float, float]:
-    """Exact set P/R/F1 — families 3, 4, 5, 7. No judge involved."""
-    raise NotImplementedError
+    A dict becomes `(key, value)` PAIRS, not keys. Family 7's answer type is
+    `item_set_with_status`: "every action item from Q1 db-primary incidents, AND WHICH ARE
+    STILL OPEN". Scoring the ids alone would hand full marks to a system that found every
+    action item and got every status backwards, which is the half of that question a reader
+    actually cares about.
+
+    The cost of pairing is that one wrong status is charged twice — once as a false positive
+    and once as a false negative. That is why `end_to_end` reports the id-only F1 beside the
+    paired one: the pair is the score, and the gap between the two numbers says whether a
+    low score was a retrieval failure or a status failure. One number cannot say both.
+
+    A scalar becomes a one-element set so families 2 and 6 can travel through the same
+    arithmetic; `None` becomes the empty set.
+    """
+    if answer is None:
+        return set()
+    if isinstance(answer, dict):
+        return {(k, v) for k, v in answer.items()}
+    if isinstance(answer, (list, tuple, set, frozenset)):
+        return set(answer)
+    return {answer}
+
+
+def _ids_only(answer) -> set:
+    """The item ids alone — the family-7 diagnostic half of `_as_item_set`.
+
+    A dict answer gives its keys; a set of `(id, status)` pairs gives the ids; anything else
+    is already a set of ids and passes through.
+    """
+    items = _as_item_set(answer)
+    if items and all(isinstance(i, tuple) and len(i) == 2 for i in items):
+        return {i[0] for i in items}
+    return items
+
+
+def set_f1(predicted, gold) -> tuple[float, float, float]:
+    """Exact set P/R/F1 — families 3, 4, 5, 7. No judge involved.
+
+    An empty prediction scores precision 0.0, not the vacuous 1.0 that "no false positives"
+    would technically justify. A system that answers nothing is not a precise system, and
+    the place where answering nothing is supposed to show up is `false_abstain_rate` — not
+    as a perfect precision score that survives into an average.
+
+    Both sets empty returns 1.0 across, which is correct for an abstention on an
+    unanswerable question and is also why family 8 never reaches this function: it is scored
+    by `abstention_prf`, and `end_to_end` routes it there.
+    """
+    p_set, g_set = _as_item_set(predicted), _as_item_set(gold)
+    if not p_set and not g_set:
+        return 1.0, 1.0, 1.0
+    hits = len(p_set & g_set)
+    precision = hits / len(p_set) if p_set else 0.0
+    recall = hits / len(g_set) if g_set else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    return precision, recall, f1
 
 
 def exact_match(predicted, gold) -> bool:
