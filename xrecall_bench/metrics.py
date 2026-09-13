@@ -304,18 +304,92 @@ def unsupported_claim_rate(claims: list[dict], cited: list[str], corpus) -> floa
 # Layer 4 — abstention
 # --------------------------------------------------------------------------------------
 
+def _prediction_for(predictions, question) -> dict:
+    """Predictions are keyed by question_id, never zipped positionally.
+
+    Two parallel lists silently mis-align the moment either is filtered or re-sorted, and
+    the failure is invisible: every question still gets a prediction, just not its own. In
+    this project that would land family 8's abstentions on answerable questions and report
+    a system that abstains correctly on facts it actually retrieved.
+    """
+    try:
+        return predictions[question.question_id]
+    except (KeyError, TypeError) as exc:
+        raise KeyError(
+            f"no prediction for {question.question_id}; predictions must be a mapping of "
+            f"question_id -> prediction, not a positional sequence") from exc
+
+
 def abstention_prf(predictions, questions) -> dict:
     """Abstention precision/recall on family 8, split by UNANSWERABLE_MODES.
 
     MUST be reported with `false_abstain_rate` on families 1-7. A system that abstains on
-    everything scores perfectly on one and catastrophically on the other; either number alone
-    means nothing.
+    everything scores perfectly on one and catastrophically on the other; either number
+    alone means nothing — so the pairing is enforced here rather than requested: the rate is
+    computed and returned inside this dict, and a caller cannot obtain the P/R without it.
+
+    Precision is `None` when the system never abstained, rather than 1.0. Perfect precision
+    over zero abstentions describes a system that does not abstain at all, and the recall
+    column already says that.
+
+    The two modes are reported separately because `nonexistent_entity` is easy — nothing in
+    the corpus mentions the service, so almost any threshold catches it — while
+    `plausible_but_absent` is the hard half and the only one that measures anything. One
+    collapsed number is a mode mix, and the mix is a property of the generator.
 
     Any threshold behind this is tuned on DEV and reported on TEST, once (pitfall 13).
     """
-    raise NotImplementedError
+    unanswerable = [q for q in questions if ANSWER_TYPE[q.family] == "abstain"]
+    answerable = [q for q in questions if ANSWER_TYPE[q.family] != "abstain"]
+
+    abstained = [q for q in questions if _prediction_for(predictions, q)["abstained"]]
+    true_abstentions = [q for q in abstained if ANSWER_TYPE[q.family] == "abstain"]
+
+    precision = len(true_abstentions) / len(abstained) if abstained else None
+    recall = len(true_abstentions) / len(unanswerable) if unanswerable else 0.0
+    if precision is None:
+        f1 = None
+    elif precision + recall:
+        f1 = 2 * precision * recall / (precision + recall)
+    else:
+        f1 = 0.0
+
+    by_mode = {}
+    for mode in UNANSWERABLE_MODES:
+        in_mode = [q for q in unanswerable if q.mode == mode]
+        hits = [q for q in in_mode if _prediction_for(predictions, q)["abstained"]]
+        by_mode[mode] = {
+            "n": len(in_mode),
+            "recall": len(hits) / len(in_mode) if in_mode else 0.0,
+        }
+
+    return {
+        "precision": precision,
+        "recall": recall,
+        "f1": f1,
+        "unanswerable_n": len(unanswerable),
+        "answerable_n": len(answerable),
+        "abstained_n": len(abstained),
+        "true_abstentions": len(true_abstentions),
+        "by_mode": by_mode,
+        # Not optional, not a courtesy: see the docstring.
+        "false_abstain_rate": false_abstain_rate(predictions, questions),
+    }
 
 
 def false_abstain_rate(predictions, questions) -> float:
-    """Rate of abstaining on answerable questions (families 1-7)."""
-    raise NotImplementedError
+    """Rate of abstaining on answerable questions (families 1-7).
+
+    The denominator is answerable questions, not all of them, so this number does not move
+    when the split happens to contain more or fewer family-8 items — which is the only way
+    it stays comparable across cohorts.
+
+    With no answerable question in `questions` there is nothing to falsely abstain on and
+    this is 0.0; run_eval always scores the full family set, so that case is a unit test
+    rather than a report.
+    """
+    answerable = [q for q in questions if ANSWER_TYPE[q.family] != "abstain"]
+    if not answerable:
+        return 0.0
+    abstained = sum(1 for q in answerable if _prediction_for(predictions, q)["abstained"])
+    return abstained / len(answerable)
