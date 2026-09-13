@@ -401,3 +401,81 @@ def _walk(edges: dict, start: str, hops: int) -> set[str]:
         reached |= frontier
     return reached
 
+
+def _extract_services(question: str, passages: list[str], corpus, direction: str) -> tuple:
+    """Families 3's two variants — `dependents` (blast radius) and `dependencies` (upstream).
+
+    Direction comes from the question's phrasing, never from a config. Pitfall 12 is having
+    these backwards, and a system that does answers both variants with the other one's answer:
+    plausible, stable, and wrong in both directions at once.
+
+    The tier-1 filter applies ONLY to the blast-radius variant, because only that question asks
+    for it ("which tier-1 services would be affected and have their on-call paged"). A service
+    whose card was not retrieved has no known tier and is dropped — the tier lives on a
+    different card from the edge that reached it, which is the multi-store dependency this
+    family is built to test.
+    """
+    match = (Q_BLAST_RADIUS if direction == "dependents" else Q_UPSTREAM).search(question)
+    if not match:
+        return [], []
+    subject = match.group("service")
+    depends_on, dependents, tiers = _service_graph(passages, corpus)
+    reached = _walk(dependents if direction == "dependents" else depends_on, subject, MAX_HOPS)
+    if direction == "dependents":
+        reached = {s for s in reached if tiers.get(s) == 1}
+    cited = [
+        pid for pid, text in _texts(passages, corpus)
+        if (m := SERVICE_CARD.search(text)) and (m.group(1) in reached or m.group(1) == subject)
+    ]
+    return sorted(reached), cited
+
+
+def _extract_changes(question: str, passages: list[str], corpus) -> tuple:
+    """Family 4 — change ids inside the window, read off the changelog lines themselves.
+
+    The window is `start < date <= end`: the question asks what changed BETWEEN two incidents,
+    so a change on the day of the opening incident is before the interval and one on the day of
+    the closing incident is inside it. `questions._temporal_change` generates the gold the same
+    way. Family 7 uses the OPPOSITE convention on purpose (see `_extract_action_items`) — one
+    shared convention would silently lose a boundary item in whichever family it did not fit.
+
+    The date is on the line, so no cross-passage join is needed and the filter is exact. That
+    is what separates this family from family 7, where the dates are a document away.
+    """
+    match = Q_TEMPORAL.search(question)
+    if not match:
+        return [], []
+    start = _pretty_to_iso(match.group("start"))
+    end = _pretty_to_iso(match.group("end"))
+    service = match.group("service")
+    if not (start and end):
+        return [], []
+    found: dict[str, str] = {}
+    for pid, text in _texts(passages, corpus):
+        for when, change_id, subject in CHANGE_LINE.findall(text):
+            if subject == service and start < when <= end:
+                found.setdefault(change_id, pid)
+    return sorted(found), sorted(set(found.values()))
+
+
+def _extract_incidents(question: str, passages: list[str], corpus) -> tuple:
+    """Family 5 — every prior incident on this service carrying the quoted signature.
+
+    The signature is matched as a literal substring of the passage, which is what the corpus
+    renders. The threads that discuss the same incident in other words ("that pool thing
+    again") are what the dense retriever is for and what BM25 misses — they do not carry the
+    signature, so they do not add ids here, but they do change WHICH postmortems get retrieved.
+    """
+    match = Q_CAUSAL.search(question)
+    if not match:
+        return [], []
+    signature = match.group("signature").strip()
+    service = match.group("service")
+    found: dict[str, str] = {}
+    for pid, text in _texts(passages, corpus):
+        if signature not in text or service not in text:
+            continue
+        for incident_id in INCIDENT_ID.findall(text):
+            found.setdefault(incident_id, pid)
+    return sorted(found), sorted(set(found.values()))
+
