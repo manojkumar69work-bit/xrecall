@@ -13,6 +13,11 @@ in the package and be reused by the leaderboard; run_eval.py is the only place t
 
 import math
 
+# The per-family answer type is declared by the generator, not re-decided here — see the
+# Layer 2 banner. `questions` imports `graph` and nothing else in this package, so this does
+# not close an import cycle, and it keeps the benchmark importable without torch.
+from .questions import ANSWER_TYPE, UNANSWERABLE_MODES
+
 # --------------------------------------------------------------------------------------
 # Layer 1 — retrieval
 # --------------------------------------------------------------------------------------
