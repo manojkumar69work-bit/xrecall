@@ -92,7 +92,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from distill.models import ChatModel, FatalProviderError
+from distill.models import PROVIDERS, ChatModel, FatalProviderError
 from retrieval.index import Index, config_for
 from xrecall_bench import metrics, questions
 from xrecall_bench.corpus import Corpus
@@ -477,7 +477,7 @@ def main() -> int:
     ap.add_argument("--corpus", default="data/corpus")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--model", default=DEFAULT_MODEL)
-    ap.add_argument("--provider", default=DEFAULT_PROVIDER)
+    ap.add_argument("--provider", default=DEFAULT_PROVIDER, choices=sorted(PROVIDERS))
     ap.add_argument("--out", default=OUT_PATH)
     ap.add_argument("--results", default="results")
     ap.add_argument("--budget-usd", type=float,
