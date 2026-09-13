@@ -81,3 +81,45 @@ on or our that the their them these this to was we were what when which who why 
 """
 STOPWORDS = frozenset(_STOPWORD_TEXT.split())
 
+
+# --------------------------------------------------------------------------------------
+# Surface forms. One regex per rendered line, each shown with the line it parses, because a
+# silent pattern miss reads exactly like a retrieval miss in the end-to-end column.
+# --------------------------------------------------------------------------------------
+
+# "## payments-api"
+SERVICE_CARD = re.compile(r"^##\s+([a-z][a-z0-9-]*)\s*$", re.MULTILINE)
+# "- Tier: **1**"
+TIER = re.compile(r"^-\s+Tier:\s+\*\*(\d+)\*\*", re.MULTILINE)
+# "- Depends on: catalog-cache (critical), fraud-api (critical)"   |  "...: none"
+DEPENDS_ON = re.compile(r"^-\s+Depends on:\s+(.+)$", re.MULTILINE)
+# "- Depended on by: payments-api (critical)"                      |  "...: none"
+DEPENDED_ON_BY = re.compile(r"^-\s+Depended on by:\s+(.+)$", re.MULTILINE)
+EDGE_ITEM = re.compile(r"([a-z][a-z0-9-]*)\s+\([a-z]+\)")
+# "- `2025-03-04` **CHG-10253** [migration] checkout-api: backfill v1.2.3 over 1400000 rows"
+CHANGE_LINE = re.compile(
+    r"`(\d{4}-\d{2}-\d{2})`\s+\*\*(CHG-\d+)\*\*\s+\[[a-z]+\]\s+([a-z][a-z0-9-]*):")
+# "# INC-2036: Degraded writes on checkout-api"  /  "...during INC-2036:"
+INCIDENT_ID = re.compile(r"\b(INC-\d+)\b")
+# "**Severity:** 2  •  **Date:** 2025-02-28  •  ..."
+INCIDENT_DATE = re.compile(r"\*\*Date:\*\*\s+(\d{4}-\d{2}-\d{2})")
+# "- **AI-5084** [open] (INC-2038, checkout-api) Size the connection pool ..."
+ACTION_ITEM = re.compile(
+    r"\*\*(AI-\d+)\*\*\s+\[(open|closed)\]\s+\((INC-\d+),\s*([a-z][a-z0-9-]*)\)")
+# "Paging threshold for this service: **75**."  /  "...paging threshold of 75 messages"
+THRESHOLD_FIELD = re.compile(
+    r"[Pp]aging threshold(?: for this service)?:?\s+(?:\*\*)?(\d+)(?:\*\*)?")
+THRESHOLD_PROSE = re.compile(r"paging threshold of (\d+)")
+# "Escalation target: `payments-secondary`."  /  "escalate to payments-secondary."
+ESCALATION_FIELD = re.compile(r"Escalation target:\s+`([a-z][a-z0-9-]*)`")
+ESCALATION_PROSE = re.compile(r"escalate to `?([a-z][a-z0-9-]*)`?")
+# "- Scope: `team:checkout` (all of checkout-api, checkout-cache, ...)"
+FREEZE_SCOPE = re.compile(r"^-\s+Scope:\s+`team:([a-z][a-z0-9-]*)`\s+\(all of ([^)]+)\)", re.MULTILINE)
+# "- Window: `2026-08-03` to `2026-08-08`"
+FREEZE_WINDOW = re.compile(r"^-\s+Window:\s+`(\d{4}-\d{2}-\d{2})`\s+to\s+`(\d{4}-\d{2}-\d{2})`",
+                           re.MULTILINE)
+# "- Reason: peak readiness"
+FREEZE_REASON = re.compile(r"^-\s+Reason:\s+(.+?)\s*$", re.MULTILINE)
+# "- An approved exception exists: **EXC-4401**."
+FREEZE_EXCEPTION = re.compile(r"An approved exception exists:\s+\*\*(EXC-\d+)\*\*")
+
