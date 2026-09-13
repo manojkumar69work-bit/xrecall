@@ -217,8 +217,27 @@ def exact_match(predicted, gold) -> bool:
 # --------------------------------------------------------------------------------------
 
 def citation_prf(cited: list[str], gold: set[str]) -> tuple[float, float, float]:
-    """Citation precision/recall against the fact-expanded gold passage set."""
-    raise NotImplementedError
+    """Citation precision/recall against the fact-expanded gold passage set.
+
+    `cited` is de-duplicated first. Citing the same passage three times would otherwise
+    change the precision denominator without changing what the answer was grounded in.
+
+    No citations returns 0.0 precision rather than treating the empty set as vacuously
+    perfect — an uncited answer is an ungrounded answer, and vacuous precision is how a
+    grounding metric gets gamed by a system that simply stops citing.
+
+    An empty `gold` returns zeros and the caller must exclude it, exactly as `recall_at_k`
+    does: family 8 has no gold passages by construction, so a citation score over it would
+    be a number about nothing. `end_to_end` excludes it.
+    """
+    cited_set = set(cited)
+    if not cited_set or not gold:
+        return 0.0, 0.0, 0.0
+    hits = len(cited_set & gold)
+    precision = hits / len(cited_set)
+    recall = hits / len(gold)
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    return precision, recall, f1
 
 
 def unsupported_claim_rate(claims: list[dict], cited: list[str], corpus) -> float:
