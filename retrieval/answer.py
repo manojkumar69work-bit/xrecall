@@ -699,3 +699,64 @@ def answer(question: str, passages: list[str], corpus, *,
         "unfiltered_items": unfiltered,
     }
 
+
+# --------------------------------------------------------------------------------------
+# THE SERIALIZER (Part 10)
+#
+# One formatting function, imported by both the X-World trajectory collector and the live
+# `search_runbooks` tool — exactly as `distill/prompt.py` is the single template in X-World.
+#
+# Why it lives here: X-World's student was behavior-cloned on tool results in one specific
+# shape — a particular header format, ordering, and passage length. Swapping in this retriever
+# changes that shape (structure-aware chunk boundaries, reranked ordering, different result
+# count) and the student can regress EVEN WHEN RETRIEVAL GOT STRICTLY BETTER. Read as "my
+# retriever made the agent worse", it costs a week of debugging retrieval quality that was
+# never the problem.
+# --------------------------------------------------------------------------------------
+
+# X-World's read tools return `{"rows": [...], "count": n, "truncated": bool}` and the student
+# saw every tool result in that envelope (`xworld_env/tools.py:_truncate`). X-World has no
+# `search_runbooks` yet — Part 10 adds it — so `xworld_v1` is that envelope and not a guess at
+# a format that does not exist. MAX_ROWS there is the reason `count` and `truncated` are part
+# of the shape rather than decoration.
+XWORLD_MAX_ROWS = 10
+
+STYLES = ("xworld_v1", "xrecall_v1")
+
+
+def serialize_results(passages: list[str], *, style: str = "xworld_v1", corpus=None) -> str:
+    """Format retrieval results for consumption by an agent's tool-result channel.
+
+    `style` exists so the Part 10 controls are runnable by construction:
+      - format-only control: old retriever's results, new format -> any drop is pure interface
+        mismatch, zero retrieval difference.
+      - content-only control: new retriever's results, old format -> any drop is genuinely
+        about which passages came back.
+
+    Run both before touching the retriever.
+
+    The two styles differ in SHAPE ONLY where they can: same rows, same order, same truncation
+    rule. Anything else and the controls stop isolating what they claim to isolate.
+    """
+    if style not in STYLES:
+        raise ValueError(f"unknown style {style!r}; have {list(STYLES)}")
+    if corpus is None:
+        raise ValueError("serialize_results needs the corpus to resolve passage text")
+
+    kept = [(pid, corpus.passages[pid]) for pid in passages[:XWORLD_MAX_ROWS]
+            if pid in corpus.passages]
+
+    if style == "xworld_v1":
+        return json.dumps({
+            "rows": [{"id": pid, "source": p.source_doc, "text": p.text} for pid, p in kept],
+            "count": len(kept),
+            "truncated": len(passages) > XWORLD_MAX_ROWS,
+        }, ensure_ascii=False)
+
+    lines = []
+    for rank, (pid, p) in enumerate(kept, start=1):
+        heading = " > ".join(p.heading_path) if p.heading_path else p.source_doc
+        lines.append(f"[{rank}] {pid} — {heading}\n{p.text}")
+    if len(passages) > XWORLD_MAX_ROWS:
+        lines.append(f"({len(passages) - XWORLD_MAX_ROWS} further results not shown)")
+    return "\n\n".join(lines)
