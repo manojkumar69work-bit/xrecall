@@ -479,3 +479,134 @@ def _extract_incidents(question: str, passages: list[str], corpus) -> tuple:
             found.setdefault(incident_id, pid)
     return sorted(found), sorted(set(found.values()))
 
+
+def _extract_action_items(question: str, passages: list[str], corpus) -> tuple:
+    """Family 7 — action items for this service, with status, and the date filter it cannot run.
+
+    The window is `start <= date < end` here, matching `questions._synthesis`: the quarters are
+    contiguous, so one of the two endpoints has to belong to the next window or every boundary
+    item is claimed twice.
+
+    THE LIMITATION IS THE POINT. An action-item line names its incident but not its DATE — the
+    date is in that incident's header, a different passage. So the filter runs only where the
+    header was ALSO retrieved, and items whose incident date is unknown are kept rather than
+    dropped: dropping them would trade a precision loss for a recall loss and hide the gap.
+    `unfiltered` counts them, and closing that gap is what decomposition (`retrieval/decompose.py`)
+    is for — which is why this deliberately does the naive thing instead of reaching for the
+    incident table.
+    """
+    match = Q_SYNTHESIS.search(question)
+    if not match:
+        return {}, [], 0
+    start = _pretty_to_iso(match.group("start"))
+    end = _pretty_to_iso(match.group("end"))
+    service = match.group("service")
+    if not (start and end):
+        return {}, [], 0
+
+    incident_dates: dict[str, str] = {}
+    for _pid, text in _texts(passages, corpus):
+        when = INCIDENT_DATE.search(text)
+        if when:
+            for incident_id in INCIDENT_ID.findall(text):
+                incident_dates.setdefault(incident_id, when.group(1))
+
+    items: dict[str, str] = {}
+    cited: set[str] = set()
+    unfiltered = 0
+    for pid, text in _texts(passages, corpus):
+        for item_id, status, incident_id, subject in ACTION_ITEM.findall(text):
+            if subject != service:
+                continue
+            when = incident_dates.get(incident_id)
+            if when is None:
+                unfiltered += 1
+            elif not (start <= when < end):
+                continue
+            items[item_id] = status
+            cited.add(pid)
+    return dict(sorted(items.items())), sorted(cited), unfiltered
+
+
+def _extract_policy(question: str, passages: list[str], corpus) -> tuple:
+    """Family 6 — can this deploy ship today?
+
+    The rule is the change-management clause, not a string search: a deploy is permitted unless
+    an ACTIVE freeze covers the service with no approved exception. An expired freeze permits
+    regardless of its ticket, which is why the answer cannot be read off the presence of an
+    "EXC-" string in a retrieved passage — and both traps exist in the corpus (a team with an
+    expired freeze that HAS an exception, and one with an active freeze that has NONE).
+
+    "Today" is the corpus's frozen now, so the window comparison is deterministic and the
+    answer does not change with the wall clock.
+
+    Where the question names a reason and several freezes cover the service, the ACTIVE one
+    governs: an expired freeze governs nothing. `questions._policy_constraint` labels each
+    question from the single freeze that generated it, so on a team whose active and expired
+    freezes share a reason the label and this rule can disagree — that is a property of the
+    labels, measured in the eval run rather than fitted around here.
+    """
+    match = Q_POLICY.search(question)
+    if not match:
+        return None, []
+    service = match.group("service")
+    today = corpus.frozen_now
+
+    covering = []
+    for pid, text in _texts(passages, corpus):
+        scope = FREEZE_SCOPE.search(text)
+        window = FREEZE_WINDOW.search(text)
+        if not (scope and window):
+            continue
+        services = {s.strip() for s in scope.group(2).split(",")}
+        if service not in services:
+            continue
+        reason = FREEZE_REASON.search(text)
+        covering.append({
+            "passage_id": pid,
+            "active": window.group(1) <= today <= window.group(2),
+            "exception": FREEZE_EXCEPTION.search(text) is not None,
+            "reason": reason.group(1) if reason else "",
+        })
+
+    if not covering:
+        # No freeze found in what was retrieved. Nothing blocks a deploy that nothing covers,
+        # but this is also what a retrieval miss looks like — which is why it is reported as an
+        # answer with thin citations rather than as a confident True with none.
+        return None, []
+
+    active = [f for f in covering if f["active"]]
+    governing = active[0] if active else covering[0]
+    allowed = (not governing["active"]) or governing["exception"]
+    clause = [pid for pid, text in _texts(passages, corpus)
+              if "approved exception ticket" in text or "change freeze" in text.lower()]
+    return allowed, sorted({governing["passage_id"], *clause[:2]})
+
+
+def _extract_scalar(question: str, passages: list[str], corpus, field: str) -> tuple:
+    """Family 2 — the threshold or the escalation target for THIS service.
+
+    The near-duplicate trap in one function: every sibling service has a runbook with the same
+    wording and a different number, so the passage is chosen by whether it names the question's
+    service, and only then is the field read. Reading the field first and the service never is
+    precisely the failure the family was built to catch.
+    """
+    match = (Q_DUP_THRESHOLD if field == "threshold" else Q_DUP_ESCALATION).search(question)
+    subject = match.group("service") if match else None
+    if subject is None:
+        absent = Q_ABSENT_THRESHOLD.search(question)
+        subject = absent.group("service") if absent else None
+    if subject is None:
+        return None, []
+    patterns = ((THRESHOLD_FIELD, THRESHOLD_PROSE) if field == "threshold"
+                else (ESCALATION_FIELD, ESCALATION_PROSE))
+    for pid, text in _texts(passages, corpus):
+        if subject not in text:
+            continue
+        for pattern in patterns:
+            hit = pattern.search(text)
+            if hit:
+                value = hit.group(1)
+                return (int(value) if field == "threshold" else value), [pid]
+    return None, []
+
