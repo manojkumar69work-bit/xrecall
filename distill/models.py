@@ -91,6 +91,21 @@ PROVIDERS = {
                  "NVIDIA_API_KEY", prices=False),
         Provider("groq", "https://api.groq.com/openai/v1/chat/completions",
                  "GROQ_API_KEY", {"User-Agent": BROWSER_UA}, prices=False),
+        # An OpenAI-compatible aggregator, carried over from X-World with its measurement intact:
+        # on a zero-balance key only the *flash* tiers answer — `qwen3.8-flash` and
+        # `glm-5.3-flash`. Everything above them (`glm-5.3`, `qwen3.8-max`, `deepseek-v4-pro`,
+        # `kimi-k3`) returns HTTP 402 with `available_balance_usd: 0.000000`, which is in
+        # FATAL_HTTP, so a collection pointed at a paid model here stops on query 1 rather than
+        # writing 554 identical errors and reporting them as a teacher that failed everything.
+        #
+        # It reports no cost, so a run collected here fills the judgment table and leaves the price
+        # column as NOT PRICED — see `summarize` in scripts/collect_judgments.py. It is also a
+        # relay rather than the model's vendor: `served_as` in the response is the only claim
+        # about what actually answered and none of it can be checked from here. That is why `name`
+        # carries the provider — a `cavoti:glm-5.3-flash` agreement row must never merge with the
+        # same model judged somewhere else.
+        Provider("cavoti", "https://cavoti.com/v1/chat/completions",
+                 "CAVOTI_API_KEY", prices=False),
     )
 }
 
