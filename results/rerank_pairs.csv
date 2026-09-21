@@ -1,0 +1,11 @@
+scope,pairs,queries,pairs_per_query,weight,reordering,reordering_weight_fraction,gold_inversion,gold_inversion_weight_fraction
+all,78434,541,145.0,29964.049,0.3851,0.3558,0.0344,0.03
+train,69590,480,145.0,26585.359,0.3811,0.3514,0.0349,0.0307
+holdout,8844,61,145.0,3378.69,0.4161,0.3905,0.0304,0.0245
+family:causal_recall,12905,89,145.0,4929.591,0.3839,0.3979,0.0244,0.0144
+family:multi_hop_dependency,8845,61,145.0,3378.708,0.2972,0.2607,0.0243,0.016
+family:near_duplicate,12756,88,145.0,4873.431,0.4532,0.4372,0.008,0.0043
+family:policy_constraint,10146,70,144.9,3876.867,0.3502,0.2694,0.0053,0.0032
+family:procedure_lookup,8987,62,145.0,3433.992,0.3572,0.2917,0.0068,0.004
+family:synthesis,12470,86,145.0,4763.425,0.345,0.313,0.1554,0.1515
+family:temporal_change,12325,85,145.0,4708.036,0.4684,0.4572,0.0011,0.0013
