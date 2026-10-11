@@ -1,4 +1,4 @@
-.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle train-embed-step train-progress graph graph-sweep judgments-check judgments rerank-pairs distill-rerank eval bench bridge clean
+.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle train-embed-step train-progress graph graph-sweep judgments-check judgments rerank-pairs distill-rerank distill-rerank-step rerank-sweep eval bench bridge clean
 
 install:
 	pip install -e ".[retrieval,train,distill,dev]"
@@ -124,13 +124,31 @@ judgments:
 rerank-pairs:
 	python -m scripts.train_reranker --pairs-only
 
-# Part 6 — cross-encoder distilled from those judgments
+# Part 6 — cross-encoder distilled from those judgments. Re-checks the agreement gate on the
+# families that train (synthesis is excluded — see EXCLUDED_FAMILIES in the script), trains, scores
+# every epoch on dev through eval/run_eval.py, and promotes the dev winner to checkpoints/reranker,
+# where `plus_rerank` reads it. Writes results/rerank_training.{csv,md,json} once the last epoch
+# lands. Journalled per epoch, so a killed run resumes rather than restarts.
 distill-rerank:
-	python -m scripts.train_reranker
+	python -u -m scripts.train_reranker
 
-# Parts 3/7 — the cumulative ablation, per family, on the frozen test cohort
+# The same, one epoch per invocation and duty-cycled, for the same heat-soak reason as
+# `train-embed-step`: --gentle bounds how hard, --stop-after bounds how long. Run it until the
+# last epoch promotes.
+distill-rerank-step:
+	python -u -m scripts.train_reranker --gentle --stop-after 1
+
+# Part 6 — the latency table: rerank depth {0, 10, 25, 50} x nDCG@10 x p95, on dev, with the
+# off-the-shelf MS MARCO control at every depth. hybrid_rrf_ft is in the list so the depth-0 rows
+# have their identity check: each must equal it exactly, or the run exits non-zero.
+rerank-sweep:
+	python -u -m eval.run_eval --configs hybrid_rrf_ft,plus_rerank,plus_rerank_msmarco --split dev \
+		--retrieval-only --rerank-sweep --out rerank_sweep.csv
+
+# Parts 3/7 — the cumulative ablation, per family, on the frozen test cohort. Every built row;
+# decomposition is not built (it is on the cut list) and the run names it as missing.
 eval:
-	python -m eval.run_eval --split test --ablation
+	python -u -m eval.run_eval --split test --ablation --retrieval-only
 
 # Part 9 — HNSW sweep (M x efConstruction x efSearch) + the compression funnel
 bench:
