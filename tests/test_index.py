@@ -20,8 +20,10 @@ from retrieval.index import (
     CONFIGS,
     DIAGNOSTIC_CONFIGS,
     RRF_K,
+    UNBUILT_CONFIGS,
     Index,
     IndexConfig,
+    _p95_ms,
     _top_indices,
     config_for,
     query_prefix,
@@ -29,6 +31,7 @@ from retrieval.index import (
     tokenize,
     weighted_sum_fusion,
 )
+from retrieval.rerank import BASE_CROSS_ENCODER, MSMARCO_CROSS_ENCODER, RERANK_DEPTH
 from xrecall_bench import graph
 
 pytest.importorskip("rank_bm25", reason="BM25 needs the retrieval extra")
@@ -115,12 +118,59 @@ def test_a_config_with_no_components_is_refused(corpus):
 
 
 def test_unbuilt_ablation_rows_raise_rather_than_degrade(corpus):
-    """`plus_rerank` with no reranker must not silently return the hybrid. A row in the table that
-    claims a component ran when it did not is worse than a missing row."""
-    for name in ("plus_rerank", "plus_graph", "plus_decompose"):
+    """`plus_decompose` with no decomposer must not silently return the row below it. A row in the
+    table that claims a component ran when it did not is worse than a missing row."""
+    for name in UNBUILT_CONFIGS:
         assert name in CONFIGS
         with pytest.raises(NotImplementedError):
             config_for(name, corpus.chunking)
+
+
+def test_the_rerank_rows_never_fall_back_to_no_reranker(corpus, tmp_path):
+    """`plus_rerank` and `plus_graph` must resolve the distilled checkpoint or refuse. The silent
+    third outcome — no reranker, or the wrong one — would be `hybrid_rrf_ft` under a name claiming
+    distillation ran. Whether either checkpoint exists here is not this test's business."""
+    ft = tmp_path / "bge-small-en-v1.5-ft"
+    ft.mkdir()
+    for name in ("plus_rerank", "plus_graph"):
+        with pytest.raises(FileNotFoundError, match="distill-rerank"):
+            config_for(name, corpus.chunking, embed_model=str(ft),
+                       rerank_model=str(tmp_path / "missing"))
+        for wrong in (BASE_CROSS_ENCODER, MSMARCO_CROSS_ENCODER):
+            with pytest.raises(ValueError, match="not the distilled reranker"):
+                config_for(name, corpus.chunking, embed_model=str(ft), rerank_model=wrong)
+
+
+def test_the_rerank_rows_are_the_fine_tuned_stack_plus_one_stage(corpus, tmp_path):
+    """The ladder is cumulative. `plus_rerank` is `hybrid_rrf_ft` plus a reranker and nothing
+    else; `plus_graph` is the same plus the graph — so at depth 0 each must BE the row below it."""
+    ft, rr = tmp_path / "bge-small-en-v1.5-ft", tmp_path / "reranker"
+    ft.mkdir()
+    rr.mkdir()
+    below = config_for("hybrid_rrf_ft", corpus.chunking, embed_model=str(ft))
+    plus = config_for("plus_rerank", corpus.chunking, embed_model=str(ft), rerank_model=str(rr))
+    graph_row = config_for("plus_graph", corpus.chunking, embed_model=str(ft),
+                           rerank_model=str(rr))
+    assert plus.rerank_model == str(rr) and plus.rerank_depth == RERANK_DEPTH
+    assert (plus.use_bm25, plus.use_dense, plus.use_graph) == (below.use_bm25, below.use_dense,
+                                                              False)
+    assert plus.embed_model == below.embed_model
+    assert graph_row.use_graph and graph_row.rerank_model == str(rr)
+    assert "rerank" in plus.components()
+    plus.rerank_depth = 0
+    assert "rerank" not in plus.components()
+
+
+def test_the_msmarco_control_cannot_be_pointed_at_another_checkpoint(corpus, tmp_path):
+    ft = tmp_path / "bge-small-en-v1.5-ft"
+    ft.mkdir()
+    control = config_for("plus_rerank_msmarco", corpus.chunking, embed_model=str(ft))
+    assert control.rerank_model == MSMARCO_CROSS_ENCODER
+    assert "plus_rerank_msmarco" in DIAGNOSTIC_CONFIGS
+    assert "plus_rerank_msmarco" not in CONFIGS
+    with pytest.raises(ValueError, match="control"):
+        config_for("plus_rerank_msmarco", corpus.chunking, embed_model=str(ft),
+                   rerank_model=str(tmp_path))
 
 
 def test_the_fine_tuned_rows_never_fall_back_to_the_base_checkpoint(corpus):
@@ -141,15 +191,59 @@ def test_the_fine_tuned_rows_never_fall_back_to_the_base_checkpoint(corpus):
         assert config.embed_model != BASE_EMBED_MODEL
 
 
-def test_plus_graph_is_still_refused_even_though_the_graph_works(corpus):
-    """The component exists; the cumulative row does not. `plus_graph` sits on top of the Part 6
-    reranker, so resolving it today would score the graph against a baseline no row of the
-    finished table contains — and it would be the only row of the ablation whose meaning changed
-    once the reranker landed. The error says which config to run instead."""
-    with pytest.raises(NotImplementedError, match="hybrid_rrf_graph"):
-        config_for("plus_graph", corpus.chunking)
+def test_the_graph_diagnostic_is_never_an_ablation_row():
     assert "hybrid_rrf_graph" in DIAGNOSTIC_CONFIGS
-    assert "hybrid_rrf_graph" not in CONFIGS      # never an ablation row
+    assert "hybrid_rrf_graph" not in CONFIGS
+
+
+class _FakeReranker:
+    """Reverses whatever head it is handed. Stands in for the cross-encoder so the stage's
+    plumbing — head only, tail untouched, depth honoured — is tested without a model."""
+
+    def __init__(self):
+        self.seconds = []
+
+    def rerank(self, query, ranked, depth):
+        head = ranked[:depth]
+        if depth <= 0 or not head:
+            return []
+        self.seconds.append(0.001)
+        return [(pid, float(i)) for i, (pid, _) in enumerate(reversed(head))]
+
+    def describe(self):
+        return {"rerank_model": "fake"}
+
+
+def test_the_rerank_stage_reorders_its_head_and_leaves_the_tail_alone(corpus):
+    config = IndexConfig(chunking=corpus.chunking, embed_model=None, use_dense=False)
+    index = Index(corpus, config)
+    query = "checkout-api rollback procedure"
+    plain = index.search(query, 30)
+    index.config.rerank_model, index.config.rerank_depth = "fake", 10
+    index._reranker = _FakeReranker()
+    reranked = index.search(query, 30)
+    assert reranked[:10] == list(reversed(plain[:10]))
+    assert reranked[10:] == plain[10:]
+    assert index.describe()["rerank_p95_ms"] == 1.0
+    assert index.describe()["search_p95_ms"] is not None
+
+
+def test_a_rerank_deeper_than_k_can_surface_a_passage_from_below_k(corpus):
+    """Depth is not capped at k: reranking the top 50 and returning 20 is the spec's funnel, and a
+    passage at retrieval rank 50 must be able to finish first."""
+    config = IndexConfig(chunking=corpus.chunking, embed_model=None, use_dense=False)
+    index = Index(corpus, config)
+    query = "checkout-api rollback procedure"
+    plain = index.search(query, 50)
+    index.config.rerank_model, index.config.rerank_depth = "fake", 50
+    index._reranker = _FakeReranker()
+    assert index.search(query, 20)[0] == plain[49]
+
+
+def test_p95_is_nearest_rank_and_none_when_nothing_ran():
+    assert _p95_ms([]) is None
+    assert _p95_ms([0.001] * 19 + [1.0]) == 1.0
+    assert _p95_ms([i / 1000 for i in range(1, 101)]) == 95.0
 
 
 def test_a_graph_with_nothing_to_rank_is_refused(corpus):

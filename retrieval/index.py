@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from retrieval import rerank
 from xrecall_bench import graph
 
 CONFIGS = (
@@ -35,10 +38,20 @@ CONFIGS = (
 # `temporal_change` and leave the other families flat, or it is leaking — has a clean pair to
 # compare. They are kept in a separate tuple so nothing can put one in `results/ablation.csv` and
 # have it read as a cumulative row.
+#
+# `plus_rerank_msmarco` is the reranker's control, in the same spirit: `plus_rerank` with the
+# distilled checkpoint swapped for an off-the-shelf MS MARCO cross-encoder and nothing else
+# changed. It answers "was collecting judgments worth it", which an ablation ladder cannot.
 DIAGNOSTIC_CONFIGS = (
     "hybrid_rrf_graph",
     "hybrid_rrf_ft_graph",
+    "plus_rerank_msmarco",
 )
+
+# Rows that exist in the ladder and whose component was never built. Decomposition is the first
+# item on the roadmap's cut list; `--ablation` scores every other row and names this one as
+# missing, rather than either refusing the whole table or quietly printing a shorter one.
+UNBUILT_CONFIGS = ("plus_decompose",)
 
 # RRF is not parameter-free, and saying so is the point. k=60 is conventional: small k weights
 # the first few positions heavily (precision), large k flattens toward a union of the candidate
@@ -138,6 +151,10 @@ class IndexConfig:
     graph_hops: int = graph.DEFAULT_HOPS
     graph_direction: str = graph.BOTH_DIRECTIONS
     rrf_k: int = RRF_K
+    # The Part 6 stage. Off unless a config names a checkpoint; `rerank_depth` 0 keeps the
+    # checkpoint named but runs nothing, which is the sweep's identity row.
+    rerank_model: str | None = None
+    rerank_depth: int = rerank.RERANK_DEPTH
     # Where dense vectors are cached. Keyed by checkpoint + corpus hash + chunking hash, so a
     # corpus regeneration or a chunk-size change can never be scored against stale vectors.
     cache_dir: str = "indexes"
@@ -149,14 +166,20 @@ class IndexConfig:
                 ("bm25", self.use_bm25),
                 ("dense", self.use_dense),
                 ("graph", self.use_graph),
+                ("rerank", self.rerank_model is not None and self.rerank_depth > 0),
             )
             if on
         )
 
 
-def config_for(name: str, chunking: dict, *, embed_model: str | None = None) -> IndexConfig:
+def config_for(name: str, chunking: dict, *, embed_model: str | None = None,
+               rerank_model: str | None = None) -> IndexConfig:
     """The named configs of the ablation, in one place, so `--configs bm25,dense_base,hybrid_rrf`
     on the command line and the `--ablation` sequence cannot drift apart.
+
+    `rerank_model` overrides the distilled checkpoint, for the one caller that needs it: the Part 6
+    trainer scoring each epoch on dev. It is refused on the control row, whose whole meaning is
+    which checkpoint it runs.
     """
     if name not in CONFIGS and name not in DIAGNOSTIC_CONFIGS:
         raise ValueError(
@@ -183,16 +206,49 @@ def config_for(name: str, chunking: dict, *, embed_model: str | None = None) -> 
         _assert_fine_tune_is_real(name, checkpoint)
         return IndexConfig(chunking, embed_model=checkpoint, use_bm25=True, use_dense=True,
                            use_graph=True)
+    if name in ("plus_rerank", "plus_graph", "plus_rerank_msmarco"):
+        # The ladder is cumulative: the reranker sits on the fine-tuned hybrid, and the graph row
+        # is that same stack with traversal widening the pool the reranker is handed. So
+        # `plus_graph` at rerank depth 0 is exactly `hybrid_rrf_ft_graph`, and the sweep checks it.
+        checkpoint = embed_model or FT_EMBED_MODEL
+        _assert_fine_tune_is_real(name, checkpoint)
+        if name == "plus_rerank_msmarco":
+            if rerank_model is not None:
+                raise ValueError("plus_rerank_msmarco is the off-the-shelf control; its checkpoint "
+                                 "is the point of the row and cannot be overridden")
+            reranker = rerank.MSMARCO_CROSS_ENCODER
+        else:
+            reranker = rerank_model or rerank.FT_RERANK_MODEL
+            _assert_reranker_is_real(name, reranker)
+        return IndexConfig(chunking, embed_model=checkpoint, use_bm25=True, use_dense=True,
+                           use_graph=(name == "plus_graph"), rerank_model=reranker)
     raise NotImplementedError(
         f"config {name!r} is a later part of the ablation and its component does not exist yet: "
-        "plus_rerank needs the Part 6 cross-encoder, plus_decompose needs "
-        "retrieval/decompose.py. Returning a silently-degraded config here would put a row in the "
-        "ablation table that claims a component ran when it did not.\n"
-        "`plus_graph` is the exception worth spelling out: graph.traversal_augmented now exists "
-        "and runs, but the CUMULATIVE row sits on top of the reranker, so scoring it today would "
-        "measure the graph against a baseline the finished table will not contain. Score "
-        "`hybrid_rrf_graph` instead — that is what DIAGNOSTIC_CONFIGS is for."
+        "plus_decompose needs retrieval/decompose.py, which is on the roadmap's cut list. "
+        "Returning a silently-degraded config here would put a row in the ablation table that "
+        "claims a component ran when it did not."
     )
+
+
+def _assert_reranker_is_real(name: str, checkpoint: str) -> None:
+    """The `_assert_fine_tune_is_real` of Part 6, for the same two silent failures.
+
+    The bare backbone has a randomly initialised scoring head, so a row run on it would rank by
+    noise and read as "distillation did nothing". The MS MARCO model is a trained reranker — under
+    `plus_rerank` it would be the control wearing the treatment's name.
+    """
+    if checkpoint in (rerank.BASE_CROSS_ENCODER, rerank.MSMARCO_CROSS_ENCODER):
+        raise ValueError(
+            f"config {name!r} was handed {checkpoint!r}, which is not the distilled reranker. The "
+            f"backbone's head is untrained, and the MS MARCO model is the control row "
+            f"(plus_rerank_msmarco). Pass the checkpoint scripts/train_reranker.py wrote."
+        )
+    if not Path(checkpoint).is_dir():
+        raise FileNotFoundError(
+            f"config {name!r} needs the Part 6 reranker at {checkpoint!r} and there is no such "
+            "directory. Run `make distill-rerank`. Deliberately not a fallback to no reranking: "
+            "that row would be `hybrid_rrf_ft` under a name claiming a reranker ran."
+        )
 
 
 def _assert_fine_tune_is_real(name: str, checkpoint: str) -> None:
@@ -251,6 +307,13 @@ class Index:
             if config.use_graph else None
         )
         self._bm25 = _BM25Component(self.texts) if config.use_bm25 else None
+        # Loaded only when it will run. A depth-0 row must not pay a model load it never uses, and
+        # its latency column must not contain one.
+        self._reranker = (
+            rerank.CrossEncoderReranker(config.rerank_model)
+            if config.rerank_model is not None and config.rerank_depth > 0 else None
+        )
+        self._search_seconds: list[float] = []
         self._dense = None
         if config.use_dense:
             self._dense = _DenseComponent(
@@ -320,10 +383,25 @@ class Index:
         BM25 pass more expensive than the row above it in the table, and part of the p95 the
         latency sweep attributes to the graph would be arithmetic nobody needed.
         """
+        started = time.perf_counter()
+        fused = self._retrieve(query)
+        if self._reranker is not None:
+            # Scores across the boundary are on two scales — cross-encoder logits for the reranked
+            # head, fused RRF for the tail — and nothing may compare one to the other. The head is
+            # all an abstention threshold on a rerank row should ever read.
+            depth = self.config.rerank_depth
+            head = self._reranker.rerank(
+                query, [(pid, self.corpus.passages[pid].text) for pid, _ in fused[:depth]], depth)
+            fused = head + fused[depth:]
+        self._search_seconds.append(time.perf_counter() - started)
+        return fused[:k]
+
+    def _retrieve(self, query: str) -> list[tuple[str, float]]:
+        """The fused candidate list, to CANDIDATE_DEPTH, before any reranking."""
         scored = [(component, component.scores(query)) for component in self._retrievers()]
         flat = self._fuse([self._rank(c, s) for c, s in scored])
         if self._graph is None:
-            return flat[:k]
+            return flat
 
         rows = self._graph.rows_for(query)
         if not rows:
@@ -332,15 +410,14 @@ class Index:
             # returning it here rather than fusing it with an empty list is the same result by a
             # shorter road. Treating the empty pool as an empty candidate list instead would make
             # the graph config retrieve NOTHING on every policy question.
-            return flat[:k]
+            return flat
 
         restricted = self._fuse([self._rank(c, s, restrict=rows) for c, s in scored])
         # Union, not replacement. Restriction alone throws away everything the graph did not
         # reach, which is most of the corpus and — for the policy clause a family-3 question also
         # needs, which names no service at all — sometimes part of the answer.
-        fused = rrf([[pid for pid, _ in flat], [pid for pid, _ in restricted]],
-                    k=self.config.rrf_k)
-        return fused[:k]
+        return rrf([[pid for pid, _ in flat], [pid for pid, _ in restricted]],
+                   k=self.config.rrf_k)
 
     def _retrievers(self) -> list:
         """The components that actually score, in a fixed order. The graph is not one of them."""
@@ -361,10 +438,11 @@ class Index:
 
     def describe(self) -> dict:
         """What a results row has to record about the retriever that produced it."""
+        fusing = [c for c in self.config.components() if c != "rerank"]
         return {
             "components": list(self.config.components()),
             "embed_model": self.config.embed_model,
-            "rrf_k": self.config.rrf_k if len(self.config.components()) > 1 else None,
+            "rrf_k": self.config.rrf_k if len(fusing) > 1 else None,
             "candidate_depth": CANDIDATE_DEPTH,
             "passages": len(self.passage_ids),
             "chunking": dict(self.config.chunking),
@@ -373,7 +451,24 @@ class Index:
             # Called after the run in eval/run_eval.evaluate, so the graph counters describe the
             # queries that produced the row rather than an empty index.
             **(self._graph.stats() if self._graph else {}),
+            # Named even at depth 0, so the identity row of the sweep says which checkpoint it is
+            # the identity row FOR.
+            "rerank_model": self.config.rerank_model,
+            "rerank_depth": self.config.rerank_depth if self.config.rerank_model else None,
+            **(self._reranker.describe() if self._reranker else {}),
+            # Per-query wall time of the whole search, and of the rerank stage inside it. p95, not
+            # the mean: the spec's sweep is a tail-latency table.
+            "search_p95_ms": _p95_ms(self._search_seconds),
+            "rerank_p95_ms": _p95_ms(self._reranker.seconds) if self._reranker else None,
         }
+
+
+def _p95_ms(seconds: list[float]) -> float | None:
+    """Nearest-rank 95th percentile in milliseconds, or None before anything was timed."""
+    if not seconds:
+        return None
+    ordered = sorted(seconds)
+    return round(1000 * ordered[math.ceil(0.95 * len(ordered)) - 1], 2)
 
 
 # --------------------------------------------------------------------------------------
