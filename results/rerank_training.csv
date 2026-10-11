@@ -1,0 +1,4 @@
+epoch,train_loss,holdout_fidelity,holdout_fidelity_unweighted,query_blindness,dev_ndcg@10,dev_delta,dev_rerank_p95_ms,train_seconds,resumed,promoted
+1,0.58147,0.7283,0.6937,0.9783,0.2449,-0.3594,250.63,190.7,False,False
+2,0.33745,0.8185,0.7774,0.8313,0.4785,-0.1258,242.64,214.0,False,False
+3,0.28319,0.8207,0.7808,0.8392,0.4829,-0.1214,242.44,216.3,False,True

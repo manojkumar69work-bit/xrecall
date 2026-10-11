@@ -1,0 +1,97 @@
+{
+  "judgments": "data/teacher_judgments.jsonl",
+  "corpus_hash": "ce41d25bfb53a08e5fc0dcd91ab6ab47d7215b610ac3cff3f3704cc522ea5d41",
+  "chunking": "{\"overlap\": 0.0, \"size\": 256, \"structure_aware\": true}",
+  "fingerprint": "99a8a60e180b9dbd",
+  "lr": 3e-05,
+  "epochs": 3,
+  "device": "mps",
+  "train_queries": 394,
+  "train_pairs": 57119,
+  "holdout_queries": 50,
+  "excluded_families": [
+    "synthesis"
+  ],
+  "holdout_floor": 0.6421,
+  "base_dev_ndcg@10": 0.6042915082598108,
+  "epochs_run": [
+    {
+      "batch_size": 4,
+      "epoch": 1,
+      "checkpoint": "checkpoints/reranker-epochs/e1",
+      "train_loss": 0.58147,
+      "holdout_fidelity": 0.7283,
+      "holdout_fidelity_unweighted": 0.6937,
+      "query_blindness": 0.9783,
+      "dev_ndcg@10": 0.2449,
+      "dev_delta": -0.3594,
+      "dev_families": {
+        "causal_recall": 0.0992,
+        "multi_hop_dependency": 0.065,
+        "near_duplicate": 0.2835,
+        "policy_constraint": 0.4266,
+        "procedure_lookup": 0.661,
+        "synthesis": 0.0,
+        "temporal_change": 0.1788
+      },
+      "dev_rerank_p95_ms": 250.63,
+      "train_seconds": 190.7,
+      "throttle": 0.0,
+      "device": "mps",
+      "resumed": false,
+      "promoted": false
+    },
+    {
+      "batch_size": 4,
+      "epoch": 2,
+      "checkpoint": "checkpoints/reranker-epochs/e2",
+      "train_loss": 0.33745,
+      "holdout_fidelity": 0.8185,
+      "holdout_fidelity_unweighted": 0.7774,
+      "query_blindness": 0.8313,
+      "dev_ndcg@10": 0.4785,
+      "dev_delta": -0.1258,
+      "dev_families": {
+        "causal_recall": 0.6185,
+        "multi_hop_dependency": 0.4074,
+        "near_duplicate": 0.5547,
+        "policy_constraint": 0.7986,
+        "procedure_lookup": 0.6962,
+        "synthesis": 0.0503,
+        "temporal_change": 0.2238
+      },
+      "dev_rerank_p95_ms": 242.64,
+      "train_seconds": 214.0,
+      "throttle": 0.0,
+      "device": "mps",
+      "resumed": false,
+      "promoted": false
+    },
+    {
+      "batch_size": 4,
+      "epoch": 3,
+      "checkpoint": "checkpoints/reranker-epochs/e3",
+      "train_loss": 0.28319,
+      "holdout_fidelity": 0.8207,
+      "holdout_fidelity_unweighted": 0.7808,
+      "query_blindness": 0.8392,
+      "dev_ndcg@10": 0.4829,
+      "dev_delta": -0.1214,
+      "dev_families": {
+        "causal_recall": 0.5414,
+        "multi_hop_dependency": 0.4086,
+        "near_duplicate": 0.6109,
+        "policy_constraint": 0.7675,
+        "procedure_lookup": 0.7232,
+        "synthesis": 0.0797,
+        "temporal_change": 0.249
+      },
+      "dev_rerank_p95_ms": 242.44,
+      "train_seconds": 216.3,
+      "throttle": 0.0,
+      "device": "mps",
+      "resumed": false,
+      "promoted": true
+    }
+  ]
+}
