@@ -42,11 +42,13 @@ be honoured. Rather than print a retrieval-only table that looks like the finish
 requires `--retrieval-only` to be passed explicitly and stamps `layers=retrieval` into every row
 it writes. When the answerer lands, that flag stops being required and the missing columns fill in.
 
-`--ablation` needs configs that do not exist yet (reranker, decomposition) and says so rather
-than emitting a short table under the name of the full one. Graph traversal now exists, but only
-as the `hybrid_rrf_graph` diagnostic: the cumulative `plus_graph` row sits on top of the reranker,
-and scoring the graph against a baseline the finished table will not contain would put a number in
-results/ that no row of the final ablation corresponds to.
+`--ablation` scores every row whose component exists and names the ones that do not
+(`index.UNBUILT_CONFIGS` — decomposition, which is on the roadmap's cut list), in the output and on
+stderr, so a six-row table can never be read as the seven-row one. Writes results/ablation.csv.
+
+`--rerank-sweep` is Part 6's latency table: every rerank config once per depth in
+`rerank.RERANK_DEPTHS`, with p95. Its depth-0 row must equal the row below it in the ladder
+exactly; the gate checks that whenever both were scored in the same run.
 """
 
 from __future__ import annotations
@@ -59,7 +61,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from retrieval.index import CONFIGS, DIAGNOSTIC_CONFIGS, Index, config_for
+from retrieval.index import CONFIGS, DIAGNOSTIC_CONFIGS, UNBUILT_CONFIGS, Index, config_for
+from retrieval.rerank import RERANK_DEPTHS
 from xrecall_bench import graph, leaderboard, questions
 from xrecall_bench.corpus import Corpus
 
@@ -104,6 +107,24 @@ GRAPH_PAIRS = (
 # Direction is swept because nothing at query time reveals it (see graph.BOTH_DIRECTIONS). The
 # single-direction rows are not deployable configs; they are the oracle, and the gap between the
 # better of them and `both` is the headroom a direction classifier could recover.
+GRAPH_CONFIGS = frozenset(plus for _, plus in GRAPH_PAIRS)
+# Configs whose graph settings a sweep may vary: the diagnostics, and the cumulative graph row.
+GRAPH_SWEEPABLE = GRAPH_CONFIGS | {"plus_graph"}
+
+# Each rerank config and the row it must reproduce at depth 0. Depth 0 keeps the checkpoint named
+# and runs nothing, so any difference from this row is the rerank stage touching something other
+# than the order of its head — the tail, the fusion, or the candidate depth.
+RERANK_BASE = {
+    "plus_rerank": "hybrid_rrf_ft",
+    "plus_rerank_msmarco": "hybrid_rrf_ft",
+    "plus_graph": "hybrid_rrf_ft_graph",
+}
+
+# The families the distilled reranker never trained on (scripts/train_reranker.EXCLUDED_FAMILIES,
+# restated here only to label the gate's output — the trainer's tuple is the one that decides).
+# Their rerank row is a transfer number, not a distillation number, and is printed as such.
+UNTRAINED_RERANK_FAMILIES = ("synthesis",)
+
 GRAPH_SWEEP = (
     (0, "both"),          # direction is inert at zero hops — the entity-filter control
     (1, "both"), (1, "dependents"), (1, "dependencies"),
@@ -122,12 +143,16 @@ CSV_COLUMNS = (
     # two graph rows from each other, so a sweep whose CSV omitted them would be a file of
     # duplicate config names with different numbers.
     "graph_hops", "graph_direction", "graph_fired_rate", "graph_pool_fraction_mean",
+    # Blank for every row without a reranker. Depth is what distinguishes the rows of a sweep, and
+    # the latency columns are the reason the sweep exists.
+    "rerank_model", "rerank_depth", "search_p95_ms", "rerank_p95_ms",
 )
 
 
 def evaluate(corpus, qs, config_name: str, *, k: int = 20, embed_model: str | None = None,
              cache_dir: str | None = None, graph_hops: int | None = None,
-             graph_direction: str | None = None) -> tuple[dict, dict]:
+             graph_direction: str | None = None, rerank_model: str | None = None,
+             rerank_depth: int | None = None) -> tuple[dict, dict]:
     """Score one named config. Returns (leaderboard results, retriever description).
 
     `embed_model` overrides the checkpoint the config would resolve on its own. It exists for one
@@ -141,8 +166,17 @@ def evaluate(corpus, qs, config_name: str, *, k: int = 20, embed_model: str | No
     `graph_hops` / `graph_direction` override the graph layer's settings for the sweep. They refuse
     on a config with no graph rather than being ignored, so a sweep cannot silently produce seven
     identical rows under seven different labels.
+
+    `rerank_model` and `rerank_depth` are the same two ideas for Part 6: the trainer scores each
+    epoch's checkpoint through here, and the sweep sets the depth. Both refuse on a config with no
+    rerank stage, for the same reason.
     """
-    config = config_for(config_name, corpus.chunking, embed_model=embed_model)
+    config = config_for(config_name, corpus.chunking, embed_model=embed_model,
+                        rerank_model=rerank_model)
+    if rerank_depth is not None:
+        if config.rerank_model is None:
+            raise ValueError(f"config {config_name!r} has no rerank stage to configure")
+        config.rerank_depth = rerank_depth
     if cache_dir is not None:
         config.cache_dir = cache_dir
     if graph_hops is not None or graph_direction is not None:
@@ -163,7 +197,7 @@ def main() -> int:
                          f"Diagnostics (not ablation rows): {', '.join(DIAGNOSTIC_CONFIGS)}")
     ap.add_argument("--split", default="dev", choices=("train", "dev", "test"))
     ap.add_argument("--ablation", action="store_true",
-                    help="the cumulative ablation (needs components that do not exist yet)")
+                    help="the cumulative ablation: every built row of CONFIGS, in order")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--k", type=int, default=20)
     ap.add_argument("--embed-model",
@@ -177,24 +211,14 @@ def main() -> int:
     ap.add_argument("--graph-hops", type=int, help="override the graph layer's hop budget")
     ap.add_argument("--graph-direction", choices=graph.TRAVERSAL_DIRECTIONS,
                     help="override the graph layer's traversal direction")
+    ap.add_argument("--rerank-sweep", action="store_true",
+                    help="score every rerank config in --configs once per depth in "
+                         f"{RERANK_DEPTHS}, with p95 latency")
+    ap.add_argument("--rerank-depth", type=int, help="override the rerank stage's depth")
     ap.add_argument("--retrieval-only", action="store_true",
                     help="required while there is no answerer — see the STATUS section")
     args = ap.parse_args()
 
-    if args.ablation:
-        print(
-            "--ablation is the cumulative table and it needs every component. The Part 5\n"
-            "fine-tune exists (dense_ft, hybrid_rrf_ft) and so does graph traversal; the Part 6\n"
-            "reranker and decomposition do not, and `plus_graph` is a row ON TOP of the reranker\n"
-            "so it cannot be scored before it. Emitting five rows under the name `ablation.csv`\n"
-            "would put a table in results/ that claims to be the project's headline result while\n"
-            "missing two of its seven rows. For now run\n"
-            "--configs bm25,dense_base,hybrid_rrf,dense_ft,hybrid_rrf_ft, and\n"
-            "--configs hybrid_rrf,hybrid_rrf_graph (`make graph`) for the graph component on its\n"
-            "own baseline.",
-            file=sys.stderr,
-        )
-        return 2
     if not args.retrieval_only:
         print(
             "Pass --retrieval-only. Retrieval and end-to-end metrics are supposed to be reported\n"
@@ -223,20 +247,28 @@ def main() -> int:
           f"({ratios[args.split]:.0%} of {len(all_qs)}; target "
           f"{questions.SPLIT_RATIOS[args.split]:.0%})")
 
-    config_names = [c.strip() for c in args.configs.split(",") if c.strip()]
+    if args.ablation:
+        config_names = [c for c in CONFIGS if c not in UNBUILT_CONFIGS]
+        print(f"ablation   {len(config_names)} of {len(CONFIGS)} rows; NOT BUILT, so absent from "
+              f"the table: {', '.join(UNBUILT_CONFIGS)}", file=sys.stderr)
+    else:
+        config_names = [c.strip() for c in args.configs.split(",") if c.strip()]
     rows: list[dict] = []
     runs: list[dict] = []
-    for name, hops, direction in _plan_runs(config_names, args):
-        results, described = evaluate(corpus, qs, name, k=args.k, embed_model=args.embed_model,
-                                      graph_hops=hops, graph_direction=direction)
-        label = name if hops is None and direction is None else f"{name} hops={hops} {direction}"
-        runs.append({"config": name, "label": label, "results": results})
+    for plan in _plan_runs(config_names, args):
+        results, described = evaluate(corpus, qs, plan["config"], k=args.k,
+                                      embed_model=args.embed_model,
+                                      graph_hops=plan["graph_hops"],
+                                      graph_direction=plan["graph_direction"],
+                                      rerank_depth=plan["rerank_depth"])
+        runs.append({**plan, "results": results, "described": described})
         print()
-        print(f"── {label} ── {json.dumps(described, sort_keys=True)}")
+        print(f"── {plan['label']} ── {json.dumps(described, sort_keys=True)}")
         print(leaderboard.to_markdown(results))
-        rows += _csv_rows(name, args.split, results, described, corpus)
+        rows += _csv_rows(plan["config"], args.split, results, described, corpus)
 
-    out_path = Path(args.results) / (args.out or "baselines.csv")
+    default_out = "ablation.csv" if args.ablation else "baselines.csv"
+    out_path = Path(args.results) / (args.out or default_out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=CSV_COLUMNS)
@@ -247,21 +279,42 @@ def main() -> int:
     # Both verdicts print, whatever either one decides. A gate that suppresses the next gate's
     # output makes the second failure invisible until the first is fixed.
     scored = {run["config"]: run["results"] for run in runs}
-    return max(_report_ceiling_verdict(scored, args.k), _report_graph_verdict(runs))
+    return max(_report_ceiling_verdict(scored, args.k), _report_graph_verdict(runs),
+               _report_rerank_verdict(runs))
 
 
-def _plan_runs(config_names: list[str], args) -> list[tuple[str, int | None, str | None]]:
-    """(config, hops, direction) per scoring pass. Non-graph configs are scored exactly once,
-    however wide the sweep is: re-scoring BM25 seven times under seven graph settings would put
-    seven identical baseline rows in the CSV and invite someone to average them."""
+def _plan_runs(config_names: list[str], args) -> list[dict]:
+    """One dict per scoring pass. A config is swept only along the axis it has: re-scoring BM25
+    seven times under seven graph settings, or four times under four rerank depths, would put
+    identical baseline rows in the CSV and invite someone to average them.
+
+    `plus_graph` has both axes and is swept along whichever was asked for — never the product,
+    which would be 28 rows nobody asked to read.
+    """
+    graph_sweep = getattr(args, "graph_sweep", False)
+    rerank_sweep = getattr(args, "rerank_sweep", False)
     planned = []
     for name in config_names:
-        if name not in DIAGNOSTIC_CONFIGS:
-            planned.append((name, None, None))
-        elif args.graph_sweep:
-            planned += [(name, hops, direction) for hops, direction in GRAPH_SWEEP]
+        base = {"config": name, "graph_hops": None, "graph_direction": None,
+                "rerank_depth": getattr(args, "rerank_depth", None) if name in RERANK_BASE
+                else None}
+        if name in GRAPH_SWEEPABLE and graph_sweep:
+            planned += [{**base, "graph_hops": h, "graph_direction": d}
+                        for h, d in GRAPH_SWEEP]
+        elif name in RERANK_BASE and rerank_sweep:
+            planned += [{**base, "rerank_depth": depth} for depth in RERANK_DEPTHS]
+        elif name in GRAPH_SWEEPABLE:
+            planned.append({**base, "graph_hops": args.graph_hops,
+                            "graph_direction": args.graph_direction})
         else:
-            planned.append((name, args.graph_hops, args.graph_direction))
+            planned.append(base)
+    for plan in planned:
+        label = plan["config"]
+        if plan["graph_hops"] is not None or plan["graph_direction"] is not None:
+            label += f" hops={plan['graph_hops']} {plan['graph_direction']}"
+        if plan["rerank_depth"] is not None:
+            label += f" depth={plan['rerank_depth']}"
+        plan["label"] = label
     return planned
 
 
@@ -278,8 +331,9 @@ def _csv_rows(config: str, split: str, results: dict, described: dict, corpus) -
         "components": "+".join(described["components"]),
         "max_seq_length": described.get("max_seq_length", ""),
         "max_passage_tokens": described.get("max_passage_tokens", ""),
-        **{column: described.get(column, "") for column in
-           ("graph_hops", "graph_direction", "graph_fired_rate", "graph_pool_fraction_mean")},
+        **{column: ("" if described.get(column) is None else described[column]) for column in
+           ("graph_hops", "graph_direction", "graph_fired_rate", "graph_pool_fraction_mean",
+            "rerank_model", "rerank_depth", "search_p95_ms", "rerank_p95_ms")},
     }
     rows = []
     for family, row in results["families"].items():
@@ -385,6 +439,85 @@ def _report_graph_verdict(runs: list[dict]) -> int:
         if hurt:
             print(f"note: regressed {', '.join(hurt)} — report it, do not tune it away on test.")
     return status
+
+
+def _report_rerank_verdict(runs: list[dict]) -> int:
+    """Part 6's gate: the identity row, then the sweep, then the control.
+
+    The identity check is the only part that can fail. A depth-0 row that differs from its base by
+    anything means the rerank stage is touching more than the order of its head, and every rerank
+    number from this run is then measuring that bug as well — so it exits non-zero. Whether the
+    reranker HELPED is reported and never gated: a distilled reranker that does nothing is a row
+    the table is allowed to contain.
+    """
+    rerank_runs = [run for run in runs if run["config"] in RERANK_BASE]
+    if not rerank_runs:
+        return 0
+    by_config = {run["config"]: run for run in runs if run["config"] not in RERANK_BASE}
+
+    status = 0
+    print()
+    print("── the rerank gate ──")
+    for run in rerank_runs:
+        base = by_config.get(RERANK_BASE[run["config"]])
+        if run["rerank_depth"] == 0 or run["described"].get("rerank_depth") == 0:
+            if base is None:
+                print(f"  {run['label']}: identity row, but {RERANK_BASE[run['config']]} was not "
+                      "scored in this run — nothing to compare it to.")
+            elif run["results"]["families"] == base["results"]["families"]:
+                print(f"  {run['label']}: identical to {base['label']}  PASS")
+            else:
+                print(f"  {run['label']}: DIFFERS from {base['label']}  FAIL — the rerank stage "
+                      "changed something other than the order of its head.")
+                status = 1
+
+    print()
+    print(f"  {'row':<34} {'nDCG@10':>8} {'Δ base':>8} {'search p95':>11} {'rerank p95':>11}")
+    for run in rerank_runs:
+        base = by_config.get(RERANK_BASE[run["config"]])
+        ndcg = run["results"]["macro"]["ndcg@10"]
+        delta = f"{ndcg - base['results']['macro']['ndcg@10']:+.4f}" if base else "—"
+        d = run["described"]
+        print(f"  {run['label']:<34} {ndcg:>8.4f} {delta:>8} "
+              f"{_ms(d.get('search_p95_ms')):>11} {_ms(d.get('rerank_p95_ms')):>11}")
+
+    deepest = {}
+    for run in rerank_runs:
+        if (run["described"].get("rerank_depth") or 0) > 0:
+            seen = deepest.get(run["config"])
+            if seen is None or run["described"]["rerank_depth"] > seen["described"]["rerank_depth"]:
+                deepest[run["config"]] = run
+    for config, run in deepest.items():
+        base = by_config.get(RERANK_BASE[config])
+        if base is None:
+            continue
+        print()
+        print(f"  per family, {run['label']} vs {base['label']}:")
+        for family in sorted(run["results"]["families"]):
+            if family not in base["results"]["families"]:
+                continue
+            delta = (run["results"]["families"][family]["ndcg@10"]
+                     - base["results"]["families"][family]["ndcg@10"])
+            note = ("  (never trained on — a transfer number)"
+                    if family in UNTRAINED_RERANK_FAMILIES and config != "plus_rerank_msmarco"
+                    else "")
+            print(f"    {family:<26} {delta:+.4f}{note}")
+
+    treated, control = deepest.get("plus_rerank"), deepest.get("plus_rerank_msmarco")
+    if treated and control and (treated["described"]["rerank_depth"]
+                                == control["described"]["rerank_depth"]):
+        gap = (treated["results"]["macro"]["ndcg@10"]
+               - control["results"]["macro"]["ndcg@10"])
+        print()
+        print(f"  distilled vs off-the-shelf MS MARCO at depth "
+              f"{treated['described']['rerank_depth']}: {gap:+.4f} macro nDCG@10 — "
+              + ("the judgments bought something." if gap > 0 else
+                 "the judgments did not beat a free checkpoint. Report it."))
+    return status
+
+
+def _ms(value) -> str:
+    return "—" if value is None else f"{value:.1f}ms"
 
 
 if __name__ == "__main__":
