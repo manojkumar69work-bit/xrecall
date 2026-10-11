@@ -2,7 +2,8 @@
 
 The expensive failures here are all silent. Pairs read off the retriever's order instead of the
 teacher's would train the student to reproduce the bi-encoder and the loss curve would look fine.
-A holdout split by pair instead of by question would report near-perfect distillation fidelity. A
+A holdout split by pair, or by question within one team, would report near-perfect distillation
+fidelity from a student that never read the query. A
 gold filter slipped into the pair builder would improve every number in the report while quietly
 turning a distilled reranker into a gold-supervised one. Each of those has a test below.
 
@@ -22,8 +23,10 @@ from scripts.train_reranker import (
     _bucket,
     build_pairs,
     holdout_split,
+    holdout_teams,
     load_judgments,
     pairs_for,
+    straddling,
     summarize,
     swap_weight,
     verdicts,
@@ -119,6 +122,7 @@ class _Q:
         self.question_id = qid
         self.family = "procedure_lookup"
         self.text = text
+        self.entity_ids = ["payments-ledger-api"]
 
 
 class _Corpus:
@@ -226,29 +230,61 @@ def test_the_query_text_comes_from_the_question_and_not_the_judgment():
 
 
 # ── the holdout ──────────────────────────────────────────────────────────────────────────────
-def _pairs_over(qids, *, reorders=False, weight_from=(1, 2)):
+TEAMS = ("payments", "checkout", "search", "identity", "media", "ledger", "inventory")
+
+
+def _pairs_over(qids, *, reorders=False, teams_of=None):
+    """One pair per question. `teams_of(qid)` names its teams; by default they cycle the train cohort."""
     corpus = _Corpus({"p1": "one", "p2": "two"})
     out = []
-    for qid in qids:
+    for i, qid in enumerate(qids):
         record = _judgment(qid, ranked=("p1", "p2"),
                            retrieved=("p2", "p1") if reorders else ("p1", "p2"))
-        out += pairs_for(record, query="q", text_of=_text_of(corpus), gold=set())[0]
+        teams = teams_of(qid) if teams_of else (TEAMS[i % len(TEAMS)],)
+        out += pairs_for(record, query="q", text_of=_text_of(corpus), gold=set(), teams=teams)[0]
     return out
 
 
-def test_no_question_appears_on_both_sides_of_the_holdout():
-    """Splitting by pair instead of by question would put the same 20 passages and the same
-    ordering on both sides, and the fidelity number would be near-perfect and meaningless."""
-    pairs = _pairs_over([f"q-{i}" for i in range(200)])
-    train, holdout = holdout_split(pairs, fraction=0.2)
+def test_no_team_appears_on_both_sides_of_the_holdout():
+    """Holding out questions rather than teams let a student that memorised which passages the
+    teacher likes, and ignored the query, score 0.77 fidelity while dev nDCG@10 fell to 0.087:
+    held-out questions about the same services rank the same passages."""
+    pairs = _pairs_over([f"q-{i}" for i in range(70)])
+    train, holdout = holdout_split(pairs)
+    assert {t for p in train for t in p.teams} & {t for p in holdout for t in p.teams} == set()
     assert {p.question_id for p in train} & {p.question_id for p in holdout} == set()
     assert holdout and train
 
 
+def test_one_whole_team_is_held_out():
+    pairs = _pairs_over([f"q-{i}" for i in range(70)])
+    _, holdout = holdout_split(pairs)
+    assert len(holdout_teams(pairs)) == 1
+    assert {t for p in holdout for t in p.teams} == holdout_teams(pairs)
+    assert len({p.question_id for p in holdout}) == 10
+
+
+def test_a_question_naming_a_held_and_a_training_team_is_on_neither_side_and_counted():
+    pairs = _pairs_over([f"q-{i}" for i in range(70)])
+    (held,) = holdout_teams(pairs)
+    other = next(t for t in TEAMS if t != held)
+    pairs += _pairs_over(["q-both"], teams_of=lambda qid: tuple(sorted((held, other))))
+    train, holdout = holdout_split(pairs)
+    assert "q-both" not in {p.question_id for p in train + holdout}
+    assert straddling(pairs) == 1
+
+
+def test_a_question_naming_no_team_trains():
+    pairs = _pairs_over([f"q-{i}" for i in range(70)])
+    pairs += _pairs_over(["q-none"], teams_of=lambda qid: ())
+    train, _ = holdout_split(pairs)
+    assert "q-none" in {p.question_id for p in train}
+
+
 def test_the_holdout_is_the_same_set_on_every_run():
     pairs = _pairs_over([f"q-{i}" for i in range(100)])
-    first = {p.question_id for p in holdout_split(pairs, fraction=0.2)[1]}
-    second = {p.question_id for p in holdout_split(pairs, fraction=0.2)[1]}
+    first = {p.question_id for p in holdout_split(pairs)[1]}
+    second = {p.question_id for p in holdout_split(pairs)[1]}
     assert first == second
 
 
@@ -256,12 +292,6 @@ def test_the_bucket_is_stable_across_processes():
     """Pinned to a literal on purpose: Python's own `hash` is salted per process, so a regression
     to it would pass the test above and still reshuffle the holdout between runs."""
     assert _bucket("q-1", 1) == pytest.approx(0.10201833162169457)
-
-
-def test_the_holdout_is_roughly_the_requested_size():
-    pairs = _pairs_over([f"q-{i}" for i in range(500)])
-    _, holdout = holdout_split(pairs, fraction=0.1)
-    assert 0.05 <= len({p.question_id for p in holdout}) / 500 <= 0.16
 
 
 # ── the report and the gates ─────────────────────────────────────────────────────────────────
