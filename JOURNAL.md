@@ -68,6 +68,32 @@ entry whenever something fails, surprises you, or forces a design change.
 Abstention on test (final stack, threshold 0.35): precision 0.667, recall 0.312, false-abstain
 0.028. By mode: `nonexistent_entity` recall 0.75, `plausible_but_absent` recall 0.05.
 
+### Resume line (spec Part 15 template, every number from `results/`)
+
+> Built **X-Recall**, a retrieval benchmark and system over a synthetic production-operations
+> corpus (6.6k passages, 8 question families, provenance-derived gold labels, service dependency
+> graph). Mined hard negatives with an exact false-negative filter and fine-tuned a bi-encoder —
+> nDCG@10 0.378 → 0.598, recall@20 0.480 → 0.869 over a BM25/dense hybrid baseline — then distilled
+> a cross-encoder reranker from an LLM teacher's listwise judgments for a further +3.6 pt
+> (+3.2 pt over an off-the-shelf MS MARCO reranker). Graph-constrained entity filtering lifted
+> policy-question nDCG@10 0.674 → 0.874. Extractive answering at 73.4% end-to-end accuracy with
+> 61.2% citation precision, every answer read from a passage it cites; abstains on out-of-corpus
+> questions at 0.67 / 0.31 precision/recall with a 2.8% false-abstain rate. 149 ms p95 per query
+> with the reranker on a laptop. Released as `xrecall-bench`, a torch-free scoring package.
+
+Changed from the template, on purpose:
+- **Graph clause.** Template says "lifted multi-hop recall". Multi-hop recall@20 was 0.99 before
+  and after, so the clause uses the family the graph actually moved (policy, test, `plus_rerank`
+  → `plus_graph`).
+- **"Unsupported claims" dropped.** The answerer is extractive, so that rate is 0 by
+  construction. The verifiable claim is used instead.
+- **Serving clause cut down.** No int8 compression, no GB figures, no crossover volume — none
+  were measured. The p95 is single-query, M4 laptop, MPS.
+- **"Frontier teacher" → "LLM teacher".** The teacher was `glm-5.3-flash`, a flash tier.
+
+Sources: macro rows of `results/ablation.csv` (test); MS MARCO gap from `results/rerank_sweep.csv`
+(dev, depth 50); abstention from the `unanswerable` row of `plus_graph`.
+
 ---
 
 ## Open issues
