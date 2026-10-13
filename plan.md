@@ -2,8 +2,8 @@
 
 > **Update 2026-10-13 — lean finish.** Phases A and B are done, Phase C is done except
 > decomposition (cut), and the full ablation was scored once on test (`results/ablation.csv`).
-> Cut for time: decomposition, index/compression sweep, cost/crossover, transfer check, X-World
-> bridge, chunking sweep. README is filled from `results/`. Live status and every problem hit along
+> Later the same day: BEIR transfer check, index/compression sweep and cost/crossover were built.
+> Cut for time: decomposition, X-World bridge, hand-written postmortem questions, chunking sweep. README is filled from `results/`. Live status and every problem hit along
 > the way: `JOURNAL.md`. The original plan below is kept as written, with items ticked or marked CUT.
 
 Status as of 2026-08-21: **weeks 1–2 and week 3's mining half are done and committed** — corpus,
@@ -106,13 +106,13 @@ transfer check. **Never cut the ablation table or the fine-tuning.**
 
 ## Phase D — Week 6: serving, transfer check, X-World bridge, README
 
-- [ ] CUT — `scripts/bench_index.py` (stub) — index sweep:
+- [x] `scripts/bench_index.py` — done 2026-10-13 (`results/bench.md`) — index sweep:
   - Exact (flat) vs HNSW {M=16,32} × {efConstruction=200,400} × {efSearch=32,64,128}.
   - Report recall-vs-exact, p95, build time, memory. **Never omit efConstruction** (pitfall 14).
   - Compression funnel, scaled to this corpus (250 → 100 → 50 → 10): binary → int8 → fp32 →
     cross-encoder. Per-stage recall + cumulative latency. Honest framing: demo of the pattern,
     exact search would have been fine at this scale.
-- [ ] CUT — `results/cost.csv` — per-1k-queries self-hosted vs hosted API, crossover volume.
+- [x] `results/cost.csv` — done 2026-10-13 (`scripts/cost.py`), crossover 1,739 queries/day — per-1k-queries self-hosted vs hosted API, crossover volume.
 - [x] Transfer check — BEIR half done 2026-10-13 (`results/transfer.md`); hand-written postmortem questions CUT (`results/transfer.csv`):
   - Final stack zero-shot on 2–3 small BEIR sets (SciFact, NFCorpus, FiQA). Expecting a *loss* —
       report it honestly.
