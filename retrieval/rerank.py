@@ -1,4 +1,6 @@
-"""Cross-encoder reranking: top-50 from the bi-encoder down to top-10.
+"""Cross-encoder reranking: the bi-encoder's top-25, reordered and fused back with its own order.
+
+The spec says top-50; the dev sweep moved the depth to 25 (see RERANK_DEPTH).
 
 The bi-encoder embeds query and passage independently, so passage vectors are precomputed and
 search is a dot product. The cross-encoder reads the pair jointly, which is why it is more
@@ -39,9 +41,10 @@ RERANK_DEPTHS = (0, 10, 25, 50)
 NO_RERANK = 0
 
 
-# Depth the `plus_rerank` row reranks to: the spec's top-50 from the bi-encoder, down to top-10.
-# The sweep above is how this number gets defended; this is the one the ablation ladder freezes.
-RERANK_DEPTH = 50
+# Depth the `plus_rerank` row reranks to. The spec says top-50; the dev sweep
+# (results/rerank_sweep.csv, fused at RERANK_FUSION_WEIGHT) put the knee at 25: macro nDCG@10
+# 0.6217 at a 99ms rerank p95, against 0.6211 at 205ms for 50. Frozen here for the ablation ladder.
+RERANK_DEPTH = 25
 
 # The reranker's order is FUSED with the retriever's, not substituted for it. The first distilled
 # run replaced the head outright and landed 0.121 macro nDCG@10 below `hybrid_rrf_ft` on dev
