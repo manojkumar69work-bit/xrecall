@@ -32,8 +32,8 @@ question ──→ [decompose if multi-hop] ──→ ┌─ BM25 ────�
 
 > **Status (2026-10-13):** the full ablation — retrieval and end-to-end — has been scored once on
 > the frozen test cohort. Built: corpus, eight families, fine-tuned bi-encoder, distilled reranker,
-> graph layer, extractive answerer with abstention. Transfer check on three public BEIR sets: done.
-> Cut for time: decomposition, the serving benchmark and the X-World bridge. Every number below is read from
+> graph layer, extractive answerer with abstention. Transfer check on three public BEIR sets, ANN sweep, compression
+> funnel and cost model: done. Cut for time: decomposition and the X-World bridge. Every number below is read from
 > `results/`; nothing is reported from imagination. Working log: `JOURNAL.md`.
 
 ---
@@ -282,13 +282,55 @@ on one column and catastrophically on the other. Both are always reported.
 | Search p95, final stack (single query, M4 laptop, MPS) | 148.7 ms (test) |
 | Reranker latency knee | depth 25 — 99 ms rerank p95 on dev |
 | Search p95 without reranker (`hybrid_rrf_ft`) | 26.3 ms (test) |
-| p95 @ target QPS | not measured — cut |
-| Index size, fp32 → int8 | not measured — cut |
-| ANN recall loss vs exact | not measured — cut (exact search over 6,604 passages) |
-| Self-hosting crossover volume | not measured — cut |
+| Exact dense search p95 (6,604 x 384, single thread) | 0.063 ms |
+| Index size, fp32 → int8 → binary | 9.7 MB → 2.4 MB → 0.3 MB, exact top-10 fully kept |
+| ANN recall loss vs exact (HNSW, best → worst setting) | 0.1% → 2.1% recall@10; 0.005 → 0.065 nDCG@10 |
+| Self-hosting crossover volume | 1,739 queries/day (list prices, see below) |
+| p95 @ target QPS | not measured — single-stream only |
 
-The HNSW sweep and compression funnel (`scripts/bench_index.py`) were cut for time. At 6,604
-passages exact search is the right answer anyway; the reranker is 83% of query latency.
+`make bench` (`scripts/bench_index.py`, `scripts/cost.py`; `results/bench.md`, `results/cost.md`).
+
+**HNSW vs exact** — `dense_ft` vectors, 1,125 queries for recall and latency, test macro nDCG@10:
+
+| M | efC | efS | recall@10 vs exact | nDCG@10 | p95 ms | build s |
+|---|---|---|---|---|---|---|
+| exact | | | 1.000 | 0.632 | 0.063 | — |
+| 16 | 200 | 32 | 0.979 | 0.567 | 0.061 | 1.4 |
+| 16 | 200 | 128 | 0.995 | 0.622 | 0.154 | 1.4 |
+| 16 | 400 | 32 | 0.994 | 0.595 | 0.071 | 2.7 |
+| 16 | 400 | 128 | 0.999 | 0.627 | 0.174 | 2.7 |
+| 32 | 400 | 128 | 0.999 | 0.627 | 0.176 | 2.7 |
+
+(all 12 HNSW settings in `results/index_sweep.csv`)
+
+- **ANN recall is a loss, and it lands where it hurts.** 2.1% of the exact top-10 missing costs
+  0.065 nDCG@10 — 10% of the score. The passages HNSW drops are the near-identical siblings the
+  near-duplicate family is built from, which are exactly the ones whose order matters.
+- **efConstruction sets the ceiling efSearch reaches.** At efSearch 32, raising efConstruction
+  200 → 400 takes recall 0.979 → 0.994 for 1.3 s more build time and no query cost.
+- **Exact search wins at this size.** The best HNSW setting is 2.8x slower than flat search over
+  6,604 vectors and still loses 0.005 nDCG. HNSW is a demonstration here, not a deployment choice.
+
+**Compression funnel** — binary → int8 → fp32 → cross-encoder, widths 250 → 100 → 50 → 10:
+
+| stage | keep | exact top-10 kept | nDCG@10 | cumulative p95 ms | vectors |
+|---|---|---|---|---|---|
+| binary (Hamming) | 250 | 1.000 | 0.611 | 0.66 | 0.3 MB |
+| int8 (dot) | 100 | 1.000 | 0.643 | 0.78 | 2.4 MB |
+| fp32 (cosine) | 50 | 1.000 | 0.632 | 0.82 | 9.7 MB |
+| cross-encoder (fused) | 10 | 0.768 | 0.699 | 346 | — |
+
+Binary codes 32x smaller than fp32 keep every exact top-10 passage inside 250 candidates, so the
+first three stages lose nothing. They are still 13x slower than flat fp32 search at this size —
+numpy per-stage overhead on 6,604 vectors — which is the honest result: the funnel pattern is
+right and pointless here. The cross-encoder is 99.8% of the funnel's latency.
+
+**Cost.** Hosted equivalent: $2.00 per 1k queries, of which the embedding is $0.0008 — the bill is
+the rerank call (Cohere Rerank, $2.00/1k searches). Self-hosted: one always-on AWS c7g.xlarge at
+$0.145/h, $3.48/day at any volume. **Below 1,739 queries/day the API is cheaper.** Not like for
+like: the hosted reranker is a different model (and a better one out of domain — see the transfer
+check), and the instance's throughput was not benchmarked; single-stream at the laptop's p95 would
+serve ~580k/day. List prices looked up 2026-10-13; sources in `results/cost.md`.
 
 ### Transfer check — zero-shot on public BEIR sets
 
@@ -474,8 +516,10 @@ the time is a waste of money that looks like progress.
   to the off-the-shelf encoder on every set, and the distilled reranker loses to a free MS MARCO
   checkpoint on every set. The ~50 hand-written questions over real public postmortems were not
   built.
-- **No serving benchmark was run.** The HNSW sweep and compression funnel were cut; latency
-  numbers are single-query p95 on one laptop.
+- **Serving numbers are single-query, on one laptop.** No load test, no QPS target, and the cost
+  model's instance was priced but never benchmarked. At 6,604 passages exact search beats both
+  HNSW and the compression funnel; those sections demonstrate the trade-offs, they do not
+  optimise a bottleneck.
 - **Decomposition was not built.** `temporal_change` (0.210) and `synthesis` (0.395) are the
   families it was meant to fix, and they are the weakest in the table.
 - **Abstention is lexical and it shows.** Recall 0.05 on the `plausible_but_absent` mode on test.
