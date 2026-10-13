@@ -666,8 +666,12 @@ def answer(question: str, passages: list[str], corpus, *,
 
     if scored_as == "passage_set":
         # The answer IS the passage set; the scalar (family 2) rides along. The budget is what
-        # keeps the recall column from measuring k — see CITATION_BUDGET.
-        cited = list(passages[:CITATION_BUDGET])
+        # keeps the recall column from measuring k — see CITATION_BUDGET. The scalar's own source
+        # passage keeps its slot: the scalar can be read from below the budget (the right
+        # service's runbook ranked sixth), and citing only the top five would cite a value
+        # from a passage that is not in the citations.
+        source = list(cited)
+        cited = (source + [p for p in passages if p not in source])[:CITATION_BUDGET]
     elif not cited:
         cited = list(passages[:CITATION_BUDGET])
 
