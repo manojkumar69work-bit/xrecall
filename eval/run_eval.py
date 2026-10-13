@@ -36,11 +36,14 @@ Writes results/ablation.csv.
 
 STATUS — read before quoting a number out of this file
 ------------------------------------------------------
-Only the retrieval layer exists. There is no answerer yet (`retrieval/answer.py` is a stub), so
-end-to-end, grounding and abstention have nothing to score, and the side-by-side rule above cannot
-be honoured. Rather than print a retrieval-only table that looks like the finished one, this file
-requires `--retrieval-only` to be passed explicitly and stamps `layers=retrieval` into every row
-it writes. When the answerer lands, that flag stops being required and the missing columns fill in.
+The answerer exists (`retrieval/answer.py`, extractive), so a run scores both layers by default:
+retrieval from `leaderboard.score`, end-to-end from `metrics.end_to_end` over the SAME ranked list
+(one search per question, shared — `_Memo`), and abstention P/R with its false-abstain rate on a
+`family=unanswerable` row. `--retrieval-only` skips the answerer and stamps `layers=retrieval`.
+
+The abstention threshold is tuned ONCE, on dev (`--tune-abstention`, pitfall 13), and written to
+results/abstention.json; every later run reads it from there. A test run refuses to answer without
+it, rather than reporting an abstention column from a threshold nobody measured.
 
 `--ablation` scores every row whose component exists and names the ones that do not
 (`index.UNBUILT_CONFIGS` — decomposition, which is on the roadmap's cut list), in the output and on
@@ -61,9 +64,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from retrieval import answer as answerer
 from retrieval.index import CONFIGS, DIAGNOSTIC_CONFIGS, UNBUILT_CONFIGS, Index, config_for
 from retrieval.rerank import RERANK_DEPTHS
-from xrecall_bench import graph, leaderboard, questions
+from xrecall_bench import graph, leaderboard, metrics, questions
 from xrecall_bench.corpus import Corpus
 
 BASELINE_CONFIGS = ("bm25", "dense_base", "hybrid_rrf")
@@ -131,9 +135,21 @@ GRAPH_SWEEP = (
     (2, "both"), (2, "dependents"), (2, "dependencies"),
 )
 
+# The tuned threshold, written by `--tune-abstention` on dev and read by every later run.
+ABSTENTION_FILE = "abstention.json"
+
+# Per-family end-to-end columns, next to the retrieval ones on the same row (the side-by-side rule).
+E2E_COLUMNS = ("e2e_n", "e2e_score", "e2e_abstained", "citation_precision", "citation_recall",
+               "answer_value_match")
+# Only on the `unanswerable` row: family 8 is scored as a set, never per question.
+ABSTENTION_COLUMNS = ("abstain_threshold", "abstain_precision", "abstain_recall", "abstain_f1",
+                      "false_abstain_rate", "recall_plausible_but_absent",
+                      "recall_nonexistent_entity", "route_accuracy")
+
 CSV_COLUMNS = (
     "config", "split", "family", "n",
     "recall@1", "recall@5", "recall@20", "precision@20", "ndcg@10", "mrr",
+    *E2E_COLUMNS, *ABSTENTION_COLUMNS,
     "gold_size_mean", "gold_size_median", "gold_size_max", "gold_exceeds_k_pct",
     "layers", "corpus_hash", "chunking_hash", "embed_model", "components",
     # The truncation audit travels with the numbers. A results file that cannot answer "was
@@ -152,7 +168,8 @@ CSV_COLUMNS = (
 def evaluate(corpus, qs, config_name: str, *, k: int = 20, embed_model: str | None = None,
              cache_dir: str | None = None, graph_hops: int | None = None,
              graph_direction: str | None = None, rerank_model: str | None = None,
-             rerank_depth: int | None = None) -> tuple[dict, dict]:
+             rerank_depth: int | None = None, answer: bool = False,
+             abstain_threshold: float | None = None) -> tuple[dict, dict]:
     """Score one named config. Returns (leaderboard results, retriever description).
 
     `embed_model` overrides the checkpoint the config would resolve on its own. It exists for one
@@ -186,7 +203,67 @@ def evaluate(corpus, qs, config_name: str, *, k: int = 20, embed_model: str | No
         config.graph_direction = (config.graph_direction if graph_direction is None
                                   else graph_direction)
     index = Index(corpus, config)
-    return leaderboard.score(index, corpus, qs, k=k), index.describe()
+    if not answer:
+        return leaderboard.score(index, corpus, qs, k=k), index.describe()
+    retriever = _Memo(index)
+    results = leaderboard.score(retriever, corpus, qs, k=k)
+    results["end_to_end"] = end_to_end(retriever, corpus, qs, depth=results["scored_depth"],
+                                       threshold=abstain_threshold)
+    return results, index.describe()
+
+
+class _Memo:
+    """One search per question, shared by the retrieval and end-to-end layers.
+
+    Scoring the answerer through a second `search` call would run the reranker twice and double
+    the p95 the row reports; it would also let the two layers see different lists if anything in
+    the stack were ever non-deterministic.
+    """
+
+    def __init__(self, index):
+        self.index = index
+        self._seen: dict[tuple[str, int], list[str]] = {}
+
+    def search(self, query: str, k: int) -> list[str]:
+        if (query, k) not in self._seen:
+            self._seen[(query, k)] = self.index.search(query, k)
+        return self._seen[(query, k)]
+
+
+def end_to_end(retriever, corpus, qs, *, depth: int, threshold: float | None) -> dict:
+    """Answer every question from its retrieved list; aggregate per family, plus abstention.
+
+    Every question is answered, family 8 included — abstention is only measurable over both the
+    questions that should be refused and the ones that should not.
+    """
+    predictions, rows, evidence = {}, [], {}
+    for q in qs:
+        passages = retriever.search(q.text, depth)
+        pred = answerer.answer(q.text, passages, corpus, threshold=threshold)
+        predictions[q.question_id] = pred
+        evidence[q.question_id] = pred["evidence"]
+        rows.append(metrics.end_to_end(q, pred, corpus))
+
+    families = {}
+    for family in sorted({r["family"] for r in rows if r["scored_by"] == "end_to_end"}):
+        mine = [r for r in rows if r["family"] == family]
+
+        def avg(key, mine=mine):
+            values = [float(r[key]) for r in mine if r[key] is not None]
+            return sum(values) / len(values) if values else None
+
+        families[family] = {"e2e_n": len(mine), "e2e_score": avg("score"),
+                            "e2e_abstained": sum(r["abstained"] for r in mine) / len(mine),
+                            "citation_precision": avg("citation_precision"),
+                            "citation_recall": avg("citation_recall"),
+                            "answer_value_match": avg("answer_value_match")}
+    scored = [f["e2e_score"] for f in families.values() if f["e2e_score"] is not None]
+    return {"families": families,
+            "macro": {"e2e_score": sum(scored) / len(scored) if scored else None},
+            "abstention": metrics.abstention_prf(predictions, qs),
+            "threshold": threshold,
+            "route_accuracy": answerer.route_accuracy(qs)["overall"],
+            "evidence": evidence}
 
 
 def main() -> int:
@@ -216,18 +293,29 @@ def main() -> int:
                          f"{RERANK_DEPTHS}, with p95 latency")
     ap.add_argument("--rerank-depth", type=int, help="override the rerank stage's depth")
     ap.add_argument("--retrieval-only", action="store_true",
-                    help="required while there is no answerer — see the STATUS section")
+                    help="skip the answerer; rows are stamped layers=retrieval")
+    ap.add_argument("--tune-abstention", action="store_true",
+                    help="dev only: sweep the abstention threshold on the LAST config in this run "
+                         f"and write it to results/{ABSTENTION_FILE}")
     args = ap.parse_args()
 
-    if not args.retrieval_only:
-        print(
-            "Pass --retrieval-only. Retrieval and end-to-end metrics are supposed to be reported\n"
-            "side by side, and there is no answerer yet (retrieval/answer.py is a stub), so this\n"
-            "run can only fill the retrieval half. The flag exists so a half table is never\n"
-            "mistaken for the whole one.",
-            file=sys.stderr,
-        )
-        return 2
+    threshold = None
+    threshold_path = Path(args.results) / ABSTENTION_FILE
+    if args.tune_abstention:
+        if args.split != "dev" or args.retrieval_only:
+            print("--tune-abstention runs on dev, with the answerer (pitfall 13).", file=sys.stderr)
+            return 2
+    elif not args.retrieval_only:
+        if threshold_path.exists():
+            threshold = json.loads(threshold_path.read_text())["threshold"]
+        elif args.split == "test":
+            print(f"No {threshold_path}: tune the abstention threshold on dev first "
+                  "(make tune-abstention). Test is scored once, with a frozen threshold.",
+                  file=sys.stderr)
+            return 2
+        else:
+            print(f"NOTE: no {threshold_path}; abstaining only where extraction is empty.",
+                  file=sys.stderr)
 
     if args.split == "test":
         print(
@@ -260,12 +348,32 @@ def main() -> int:
                                       embed_model=args.embed_model,
                                       graph_hops=plan["graph_hops"],
                                       graph_direction=plan["graph_direction"],
-                                      rerank_depth=plan["rerank_depth"])
+                                      rerank_depth=plan["rerank_depth"],
+                                      answer=not args.retrieval_only,
+                                      abstain_threshold=threshold)
         runs.append({**plan, "results": results, "described": described})
         print()
         print(f"── {plan['label']} ── {json.dumps(described, sort_keys=True)}")
         print(leaderboard.to_markdown(results))
+        if "end_to_end" in results:
+            _print_end_to_end(results["end_to_end"])
         rows += _csv_rows(plan["config"], args.split, results, described, corpus)
+
+    if args.tune_abstention:
+        last = runs[-1]
+        tuned = answerer.tune_abstention(qs, last["results"]["end_to_end"]["evidence"])
+        if tuned["best"] is None:
+            print("abstention tuning found no threshold that abstains at all", file=sys.stderr)
+            return 1
+        threshold_path.parent.mkdir(parents=True, exist_ok=True)
+        threshold_path.write_text(json.dumps({
+            "threshold": tuned["best"]["threshold"], "tuned_on": "dev", "config": last["label"],
+            "corpus_hash": corpus.hash(), "objective": tuned["objective"], "best": tuned["best"],
+            "sweep": tuned["sweep"]}, indent=1) + "\n")
+        print(f"abstention threshold {tuned['best']['threshold']} (dev, {last['label']}): "
+              f"F1 {tuned['best']['f1']:.3f}, false-abstain "
+              f"{tuned['best']['false_abstain_rate']:.3f} -> {threshold_path}")
+        print("Re-run without --tune-abstention to score every row at the frozen threshold.")
 
     default_out = "ablation.csv" if args.ablation else "baselines.csv"
     out_path = Path(args.results) / (args.out or default_out)
@@ -324,7 +432,7 @@ def _csv_rows(config: str, split: str, results: dict, described: dict, corpus) -
         "split": split,
         # Every row records what produced it. A results file that cannot be traced to a corpus
         # hash and a chunking hash is a number without provenance (pitfall 18).
-        "layers": "retrieval",
+        "layers": "retrieval+end_to_end" if "end_to_end" in results else "retrieval",
         "corpus_hash": corpus.hash(),
         "chunking_hash": corpus.chunking_hash(),
         "embed_model": described["embed_model"] or "",
@@ -336,13 +444,42 @@ def _csv_rows(config: str, split: str, results: dict, described: dict, corpus) -
             "rerank_model", "rerank_depth", "rerank_fusion_weight", "search_p95_ms",
             "rerank_p95_ms")},
     }
+    e2e = results.get("end_to_end")
     rows = []
     for family, row in results["families"].items():
         rows.append({**shared, "family": family, **{c: row.get(c) for c in CSV_COLUMNS
-                                                    if c in row}})
+                                                    if c in row},
+                     **(e2e["families"].get(family, {}) if e2e else {})})
     rows.append({**shared, "family": "macro", "n": results["questions_scored"],
-                 **{c: results["macro"].get(c) for c in CSV_COLUMNS if c in results["macro"]}})
+                 **{c: results["macro"].get(c) for c in CSV_COLUMNS if c in results["macro"]},
+                 **(e2e["macro"] if e2e else {})})
+    if e2e:
+        a = e2e["abstention"]
+        rows.append({**shared, "family": "unanswerable", "n": a["unanswerable_n"],
+                     "abstain_threshold": e2e["threshold"], "abstain_precision": a["precision"],
+                     "abstain_recall": a["recall"], "abstain_f1": a["f1"],
+                     "false_abstain_rate": a["false_abstain_rate"],
+                     **{f"recall_{mode}": m["recall"] for mode, m in a["by_mode"].items()},
+                     "route_accuracy": e2e["route_accuracy"]})
     return rows
+
+
+def _print_end_to_end(e2e: dict) -> None:
+    print()
+    print(f"  {'family':<26} {'e2e':>7} {'abstained':>9} {'cite P':>7} {'cite R':>7}")
+    for family, row in e2e["families"].items():
+        print(f"  {family:<26} {_num(row['e2e_score']):>7} {row['e2e_abstained']:>9.3f} "
+              f"{_num(row['citation_precision']):>7} {_num(row['citation_recall']):>7}")
+    a = e2e["abstention"]
+    print(f"  macro e2e {_num(e2e['macro']['e2e_score'])}; abstention @ {e2e['threshold']}: "
+          f"P {_num(a['precision'])} R {_num(a['recall'])} F1 {_num(a['f1'])}, false-abstain "
+          f"{a['false_abstain_rate']:.3f} (" + ", ".join(
+              f"{mode} R {m['recall']:.3f}" for mode, m in a["by_mode"].items())
+          + f"); route accuracy {e2e['route_accuracy']:.3f}")
+
+
+def _num(value) -> str:
+    return "—" if value is None else f"{value:.3f}"
 
 
 def _report_ceiling_verdict(scored: dict[str, dict], k: int) -> int:

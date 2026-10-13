@@ -1,4 +1,4 @@
-.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle train-embed-step train-progress graph graph-sweep judgments-check judgments rerank-pairs distill-rerank distill-rerank-step rerank-sweep eval bench bridge clean
+.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle train-embed-step train-progress graph graph-sweep judgments-check judgments rerank-pairs distill-rerank distill-rerank-step rerank-sweep tune-abstention eval bench bridge clean
 
 install:
 	pip install -e ".[retrieval,train,distill,dev]"
@@ -145,10 +145,17 @@ rerank-sweep:
 	python -u -m eval.run_eval --configs hybrid_rrf_ft,plus_rerank,plus_rerank_msmarco --split dev \
 		--retrieval-only --rerank-sweep --out rerank_sweep.csv
 
-# Parts 3/7 — the cumulative ablation, per family, on the frozen test cohort. Every built row;
-# decomposition is not built (it is on the cut list) and the run names it as missing.
+# Part 8 — the abstention threshold, tuned ONCE on dev against the final stack (pitfall 13) and
+# written to results/abstention.json, which `make eval` refuses to run without.
+tune-abstention:
+	python -u -m eval.run_eval --configs plus_graph --split dev --tune-abstention \
+		--out abstention_dev.csv
+
+# Parts 3/7/8 — the cumulative ablation, per family, on the frozen test cohort: retrieval and
+# end-to-end side by side. Every built row; decomposition is not built (it is on the cut list)
+# and the run names it as missing.
 eval:
-	python -u -m eval.run_eval --split test --ablation --retrieval-only
+	python -u -m eval.run_eval --split test --ablation
 
 # Part 9 — HNSW sweep (M x efConstruction x efSearch) + the compression funnel
 bench:
