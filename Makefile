@@ -165,7 +165,8 @@ transfer:
 
 # Part 9 — HNSW sweep (M x efConstruction x efSearch) + the compression funnel
 bench:
-	python -m scripts.bench_index
+	python -u -m scripts.bench_index
+	python -m scripts.cost
 
 # Part 10 — X-World bridge, including the format-only and content-only controls
 bridge:
