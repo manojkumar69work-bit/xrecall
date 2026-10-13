@@ -266,6 +266,23 @@ def _max_idf(corpus) -> float:
     return math.log(max(1, len(corpus.passages)) / 1)
 
 
+def _slots(question: str) -> str:
+    """The parts of the question the router parsed as its subject — service, procedure phrase,
+    error signature, dates — or the whole question when no form matched.
+
+    The template words around them ("What number does the runbook for ... page at?") are the
+    question's FORM, which the router already consumed; they occur in every runbook, so scoring
+    them let any passage about the right service cover most of a question asking for a procedure
+    that service does not have. The first dev tune over whole questions bought F1 0.32 with a 51%
+    false-abstain rate. Read from the question text alone, like `route` — never the family.
+    """
+    for pattern, _ in ROUTES:
+        match = pattern.search(question)
+        if match:
+            return " ".join(v for v in match.groupdict().values() if v)
+    return question
+
+
 def evidence_score(question: str, passages: list[str], corpus) -> float:
     """How much of the question the retrieved passages actually cover, in [0, 1].
 
@@ -278,7 +295,7 @@ def evidence_score(question: str, passages: list[str], corpus) -> float:
     dense and RRF, so a threshold tuned on one ablation row would mean something different on
     the next one and the abstention column would move for reasons that are not abstention.
     """
-    wanted = _content_tokens(question)
+    wanted = _content_tokens(_slots(question))
     if not wanted:
         return 0.0
     idf = _idf(corpus)
