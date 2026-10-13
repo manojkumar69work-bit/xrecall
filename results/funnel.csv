@@ -1,0 +1,5 @@
+stage,keep,recall@10_of_exact_kept,test_ndcg@10,stage_p95_ms,cumulative_p95_ms,vectors_mb
+binary,250,1.0,0.6107,0.6602,0.6602,0.302
+int8,100,1.0,0.643,0.1197,0.777,2.42
+fp32,50,1.0,0.6318,0.0483,0.8169,9.674
+cross-encoder,10,0.768,0.6991,345.5102,346.241,
