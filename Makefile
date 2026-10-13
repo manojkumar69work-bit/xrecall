@@ -1,4 +1,4 @@
-.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle train-embed-step train-progress graph graph-sweep judgments-check judgments rerank-pairs distill-rerank distill-rerank-step rerank-sweep tune-abstention eval bench bridge clean
+.PHONY: install test corpus chunking attack baseline mine ood train-embed train-embed-gentle train-embed-step train-progress graph graph-sweep judgments-check judgments rerank-pairs distill-rerank distill-rerank-step rerank-sweep tune-abstention eval transfer bench bridge clean
 
 install:
 	pip install -e ".[retrieval,train,distill,dev]"
@@ -156,6 +156,12 @@ tune-abstention:
 # and the run names it as missing.
 eval:
 	python -u -m eval.run_eval --split test --ablation
+
+# Phase D — the ladder zero-shot on public BEIR sets (fetched by `make ood` / scripts.fetch_ood).
+# No graph row: public corpora have no service graph. Writes results/transfer.{csv,md}.
+transfer:
+	python -m scripts.fetch_ood scifact nfcorpus fiqa
+	python -u -m scripts.transfer
 
 # Part 9 — HNSW sweep (M x efConstruction x efSearch) + the compression funnel
 bench:
