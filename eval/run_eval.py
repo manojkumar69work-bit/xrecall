@@ -145,7 +145,7 @@ CSV_COLUMNS = (
     "graph_hops", "graph_direction", "graph_fired_rate", "graph_pool_fraction_mean",
     # Blank for every row without a reranker. Depth is what distinguishes the rows of a sweep, and
     # the latency columns are the reason the sweep exists.
-    "rerank_model", "rerank_depth", "search_p95_ms", "rerank_p95_ms",
+    "rerank_model", "rerank_depth", "rerank_fusion_weight", "search_p95_ms", "rerank_p95_ms",
 )
 
 
@@ -333,7 +333,8 @@ def _csv_rows(config: str, split: str, results: dict, described: dict, corpus) -
         "max_passage_tokens": described.get("max_passage_tokens", ""),
         **{column: ("" if described.get(column) is None else described[column]) for column in
            ("graph_hops", "graph_direction", "graph_fired_rate", "graph_pool_fraction_mean",
-            "rerank_model", "rerank_depth", "search_p95_ms", "rerank_p95_ms")},
+            "rerank_model", "rerank_depth", "rerank_fusion_weight", "search_p95_ms",
+            "rerank_p95_ms")},
     }
     rows = []
     for family, row in results["families"].items():
