@@ -32,8 +32,8 @@ question ──→ [decompose if multi-hop] ──→ ┌─ BM25 ────�
 
 > **Status (2026-10-13):** the full ablation — retrieval and end-to-end — has been scored once on
 > the frozen test cohort. Built: corpus, eight families, fine-tuned bi-encoder, distilled reranker,
-> graph layer, extractive answerer with abstention. Cut for time: decomposition, the serving
-> benchmark, the transfer check and the X-World bridge. Every number below is read from
+> graph layer, extractive answerer with abstention. Transfer check on three public BEIR sets: done.
+> Cut for time: decomposition, the serving benchmark and the X-World bridge. Every number below is read from
 > `results/`; nothing is reported from imagination. Working log: `JOURNAL.md`.
 
 ---
@@ -290,6 +290,39 @@ on one column and catastrophically on the other. Both are always reported.
 The HNSW sweep and compression funnel (`scripts/bench_index.py`) were cut for time. At 6,604
 passages exact search is the right answer anyway; the reranker is 83% of query latency.
 
+### Transfer check — zero-shot on public BEIR sets
+
+`make transfer` (`scripts/transfer.py`, `results/transfer.md`): the same components, depths,
+RRF k and fusion weight as the in-domain ladder, run zero-shot on three BEIR test sets. No graph
+row — public corpora have no service graph, so the final stack here is `plus_rerank`. nDCG@10:
+
+| Config | SciFact (5.2k, 300 q) | NFCorpus (3.6k, 323 q) | FiQA (57.6k, 648 q) |
+|---|---|---|---|
+| BM25 | 0.614 | 0.295 | 0.210 |
+| Dense (off-the-shelf) | **0.713** | 0.344 | **0.404** |
+| Dense (fine-tuned) | 0.683 | 0.334 | 0.353 |
+| Hybrid RRF | 0.686 | **0.348** | 0.328 |
+| Hybrid RRF (fine-tuned) | 0.681 | 0.343 | 0.312 |
+| + distilled reranker (final stack) | 0.611 | 0.328 | 0.292 |
+| *+ MS MARCO reranker (control)* | 0.693 | 0.347 | 0.339 |
+
+**Nothing built for this corpus transfers.** On every set the best row is an off-the-shelf one,
+and the final stack is the second-worst row after BM25:
+
+- **The fine-tune costs 0.010–0.051** out of domain (SciFact −0.030, NFCorpus −0.010, FiQA
+  −0.051) — the domain-adaptation trade the spec predicted. In domain it bought +0.274.
+- **The distilled reranker is the worst transfer.** It loses to the free MS MARCO cross-encoder by
+  0.020–0.082 on all three sets, while beating it by +0.032 in domain. ~400 training queries over
+  one synthetic world taught it this world's passages, not relevance in general — the same
+  query-blindness the training gate measured, showing up as a transfer number.
+- **BM25 hurts fusion on two of three sets** (SciFact, FiQA), as it did in domain once dense was
+  fine-tuned.
+
+Public passages are not re-chunked, so the encoders truncate at 512 tokens: 8.8% of SciFact
+passages, 9.1% of NFCorpus, 4.2% of FiQA, and 8–12% of rerank pairs. Re-chunking would make the
+numbers incomparable with published BEIR results. The hand-written postmortem questions the spec
+also asks for were not built.
+
 ### The X-World bridge
 
 X-World's `search_runbooks` backed by four retrieval conditions, scored on X-World's frozen eval:
@@ -435,10 +468,12 @@ the time is a waste of money that looks like progress.
 - **This is a synthetic corpus.** It reproduces the shape of operational documentation — the
   near-duplication, the restatement across stores, the noise of incident channels — not any
   real fleet. No real operational data from any private source appears in it.
-- **No transfer check was run.** The planned zero-shot BEIR run and the hand-written questions
-  over real postmortems were cut for time, so nothing here shows the stack works outside this
-  corpus. The only out-of-domain number is the fine-tune's forgetting check: −0.030 nDCG@10 on
-  SciFact (`results/embed_training.md`).
+- **What synthetic evaluation does and does not prove.** It proves the components work on the
+  failure modes the corpus was built to contain. It does not prove they generalise, and the
+  transfer check says they do not: zero-shot on SciFact, NFCorpus and FiQA the final stack loses
+  to the off-the-shelf encoder on every set, and the distilled reranker loses to a free MS MARCO
+  checkpoint on every set. The ~50 hand-written questions over real public postmortems were not
+  built.
 - **No serving benchmark was run.** The HNSW sweep and compression funnel were cut; latency
   numbers are single-query p95 on one laptop.
 - **Decomposition was not built.** `temporal_change` (0.210) and `synthesis` (0.395) are the
