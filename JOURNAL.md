@@ -24,7 +24,8 @@ entry whenever something fails, surprises you, or forces a design change.
 | C | Answerer + end-to-end + abstention (`results/abstention.json`) | done — threshold 0.35 |
 | B/C | **Ablation on test, scored once** (`results/ablation.csv`) | **done 2026-10-13** |
 | C | Decomposition (`retrieval/decompose.py`) | CUT (first on cut list) |
-| D | HNSW sweep / compression funnel (`scripts/bench_index.py`) | CUT |
+| D | HNSW sweep / compression funnel (`results/bench.md`) | done 2026-10-13 |
+| D | Cost and crossover (`results/cost.md`) | done 2026-10-13 — 1,739 queries/day |
 | D | BEIR transfer check (`results/transfer.md`) | done 2026-10-13 — nothing transfers |
 | D | X-World bridge (`scripts/bridge_xworld.py`) | CUT — still a stub |
 | A | Chunking sweep (`make chunking`) | CUT — never run; layout provisional |
@@ -39,11 +40,11 @@ entry whenever something fails, surprises you, or forces a design change.
 | Corpus deterministic, gold from fact table | PASS — `test_corpus_is_deterministic` |
 | Splits entity-disjoint, all 8 families each | PASS — `test_splits_share_no_entities`, `test_all_eight_families_exist_in_every_cohort` |
 | `make ...` reproduces headline | PASS with caveats — needs `make judgments` (API key; file cached) and `make tune-abstention`; README lists the real sequence |
-| `results/` complete | PARTIAL — transfer done; missing chunking sweep, index/compression, cost, bridge (all cut) |
+| `results/` complete | PARTIAL — missing chunking sweep and bridge (cut) |
 | Retrieval + end-to-end side by side | PASS — `results/ablation.csv`, README |
 | One fact-level relevance function | PASS — `Corpus.relevant_passages` |
 | No-truncation test | PASS — `test_no_chunk_exceeds_model_max_seq_length` |
-| Compression funnel per stage, efConstruction | CUT |
+| Compression funnel per stage, efConstruction | PASS — `results/bench.md` |
 | Bridge controls | CUT |
 | Citation P/R + unsupported-claim rate | PASS — rate stated as unjudgeable (extractive) |
 | Abstention P/R with false-abstain | PASS |
@@ -79,7 +80,9 @@ Abstention on test (final stack, threshold 0.35): precision 0.667, recall 0.312,
 > policy-question nDCG@10 0.674 → 0.874. Extractive answering at 73.4% end-to-end accuracy with
 > 61.2% citation precision, every answer read from a passage it cites; abstains on out-of-corpus
 > questions at 0.67 / 0.31 precision/recall with a 2.8% false-abstain rate. 149 ms p95 per query
-> with the reranker on a laptop. Released as `xrecall-bench`, a torch-free scoring package.
+> with the reranker on a laptop; int8 vectors 9.7 MB → 2.4 MB with no loss of the exact top-10;
+> self-hosting beats hosted APIs above 1.7k queries/day. Released as `xrecall-bench`, a
+> torch-free scoring package.
 
 Changed from the template, on purpose:
 - **Graph clause.** Template says "lifted multi-hop recall". Multi-hop recall@20 was 0.99 before
@@ -87,8 +90,9 @@ Changed from the template, on purpose:
   → `plus_graph`).
 - **"Unsupported claims" dropped.** The answerer is extractive, so that rate is 0 by
   construction. The verifiable claim is used instead.
-- **Serving clause cut down.** No int8 compression, no GB figures, no crossover volume — none
-  were measured. The p95 is single-query, M4 laptop, MPS.
+- **Serving clause in MB, not GB.** The corpus is 6,604 passages; int8 is 9.7 → 2.4 MB with zero
+  recall cost against the exact top-10 (`results/bench.md`). The crossover uses list prices
+  (`results/cost.md`), not a benchmarked instance. The p95 is single-query, M4 laptop, MPS.
 - **"Frontier teacher" → "LLM teacher".** The teacher was `glm-5.3-flash`, a flash tier.
 
 Sources: macro rows of `results/ablation.csv` (test); MS MARCO gap from `results/rerank_sweep.csv`
@@ -120,6 +124,25 @@ Sources: macro rows of `results/ablation.csv` (test); MS MARCO gap from `results
 ---
 
 ## Challenge log
+
+### 2026-10-13 (f) — Serving benchmark and cost: built after all
+
+- New `scripts/bench_index.py` (was a stub) and `scripts/cost.py`; `make bench` runs both.
+  Installed `hnswlib` into `.venv` — it was in the `retrieval` extra but never installed.
+- **Bug caught in my own script.** First full run gave exact-search test nDCG 0.582 while the
+  ablation says `dense_ft` is 0.632. Cause: averaged over questions, not macro over families like
+  the ablation. Fixed; exact now reproduces 0.632. Rerun ~8 min.
+- **HNSW (12 settings):** recall@10 vs exact 0.979–0.999. A 2.1% recall loss costs 0.065 nDCG@10
+  (10%) — misses land on near-duplicate siblings. efConstruction 200 → 400 lifts recall at
+  efSearch 32 from 0.979 to 0.994. Exact flat search (0.063 ms p95) is faster than the best HNSW
+  setting at this size.
+- **Funnel:** binary (0.3 MB) → int8 (2.4 MB) → fp32 (9.7 MB) keep 100% of the exact top-10;
+  cross-encoder stage is 99.8% of latency (346 ms p95 at depth 50). Stages 1–3 are slower than
+  flat fp32 here (numpy overhead).
+- **Cost:** prices looked up, not invented — Cohere Rerank $2.00/1k searches, OpenAI
+  text-embedding-3-small $0.02/1M tokens, AWS c7g.xlarge $0.145/h. Tokens counted with the real
+  tokenizer (37.9 per query). Crossover **1,739 queries/day**. Caveats: hosted reranker is a
+  different model; instance throughput not benchmarked.
 
 ### 2026-10-13 (e) — Transfer check: the stack does not survive outside its corpus
 
