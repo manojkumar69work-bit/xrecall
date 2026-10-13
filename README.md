@@ -30,9 +30,11 @@ question ──→ [decompose if multi-hop] ──→ ┌─ BM25 ────�
                                     └─→ answer, with passage citations        └─→ abstain
 ```
 
-> **Status: in development.** The corpus, the question families, the relevance attack and the
-> frozen retrieval baselines are real and reproducible; everything from the fine-tune onward is a
-> placeholder until `results/` is populated. Nothing here is reported from imagination.
+> **Status (2026-10-13):** the full ablation — retrieval and end-to-end — has been scored once on
+> the frozen test cohort. Built: corpus, eight families, fine-tuned bi-encoder, distilled reranker,
+> graph layer, extractive answerer with abstention. Cut for time: decomposition, the serving
+> benchmark, the transfer check and the X-World bridge. Every number below is read from
+> `results/`; nothing is reported from imagination. Working log: `JOURNAL.md`.
 
 ---
 
@@ -120,17 +122,54 @@ kept negatives carry a fact of the same *kind* as the answer and 100% come from 
 set also lives in, while `temporal_change`'s negatives are 99% same-entity but only 4% same-kind —
 the right service, the wrong sort of fact.
 
-### The ablation — cumulative, per family, nDCG@10
+### The ablation — cumulative, per family, on the frozen test cohort
+
+Scored once, on 2026-10-13 (`make eval`, `results/ablation.csv`): 213 questions, 181 with a gold
+set. Every threshold, depth and weight below was frozen on dev first.
+
+**Retrieval, nDCG@10**
 
 | Config | proc | near-dup | multi-hop | temporal | causal | policy | synth | unans | avg |
 |---|---|---|---|---|---|---|---|---|---|
-| BM25 | — | — | — | — | — | — | — | — | — |
-| Dense (off-the-shelf) | — | — | — | — | — | — | — | — | — |
-| Hybrid RRF | — | — | — | — | — | — | — | — | — |
-| + fine-tuned embeddings | — | — | — | — | — | — | — | — | — |
-| + distilled reranker | — | — | — | — | — | — | — | — | — |
-| + graph traversal | — | — | — | — | — | — | — | — | — |
-| + decomposition | — | — | — | — | — | — | — | — | — |
+| BM25 | 0.259 | 0.466 | 0.553 | 0.000 | 0.677 | 0.557 | 0.000 | n/a | **0.359** |
+| Dense (off-the-shelf) | 0.291 | 0.183 | 0.476 | 0.081 | 0.672 | 0.469 | 0.103 | n/a | **0.325** |
+| Hybrid RRF | 0.417 | 0.337 | 0.549 | 0.003 | 0.757 | 0.557 | 0.024 | n/a | **0.378** |
+| + fine-tuned embeddings | 0.679 | 0.660 | 0.898 | 0.157 | 0.798 | 0.592 | 0.399 | n/a | **0.598** |
+| + distilled reranker | 0.739 | 0.709 | 0.902 | 0.223 | 0.791 | 0.674 | 0.402 | n/a | **0.634** |
+| + graph traversal | 0.724 | 0.739 | 0.869 | 0.210 | 0.800 | 0.874 | 0.395 | n/a | **0.659** |
+| + decomposition | not built — first item on the cut list | | | | | | | | |
+
+**End-to-end, same rows** (extractive answerer; per-family score as in the families table;
+`unans` is abstention F1)
+
+| Config | proc | near-dup | multi-hop | temporal | causal | policy | synth | unans | avg |
+|---|---|---|---|---|---|---|---|---|---|
+| BM25 | 0.312 | 0.424 | 0.986 | 0.000 | 0.968 | 0.750 | 0.011 | 0.200 | **0.493** |
+| Dense (off-the-shelf) | 0.271 | 0.220 | 0.732 | 0.257 | 0.995 | 0.750 | 0.289 | 0.447 | **0.502** |
+| Hybrid RRF | 0.354 | 0.278 | 0.928 | 0.031 | 0.974 | 0.750 | 0.323 | 0.256 | **0.520** |
+| + fine-tuned embeddings | 0.604 | 0.654 | 1.000 | 0.574 | 0.992 | 0.750 | 0.426 | 0.417 | **0.714** |
+| + distilled reranker | 0.667 | 0.635 | 1.000 | 0.667 | 0.987 | 0.750 | 0.435 | 0.435 | **0.734** |
+| + graph traversal | 0.646 | 0.745 | 1.000 | 0.591 | 0.975 | 0.750 | 0.429 | 0.426 | **0.734** |
+
+What the table says:
+
+- **Fine-tuning is the result.** Hybrid nDCG@10 0.378 → 0.598, end-to-end 0.520 → 0.714. Nothing
+  else in the ladder comes close.
+- **BM25 votes against the fine-tuned encoder.** `dense_ft` alone scores 0.632 on test — above
+  `hybrid_rrf_ft` (0.598). Same on dev (0.632 vs 0.604). Fusion helped the off-the-shelf encoder
+  and hurts the fine-tuned one. The ladder keeps the spec's order; the gap is reported, not hidden.
+- **The reranker earns +0.036**, and only because it is fused with the retriever rather than
+  replacing it — see the reranker section.
+- **The graph row's gain is `policy_constraint`** (+0.200) and `near_duplicate` (+0.030); it costs
+  multi-hop 0.033 on test. Consistent with the dev finding that this layer is mostly an entity
+  filter.
+- **`policy_constraint` end-to-end is flat at 0.750 on every row, and that is a label ceiling,
+  not a retriever result.** Given its gold passages the extractor is 20/20. The misses are
+  questions naming a team's *expired* freeze on a team that also has an *active* one: the label
+  comes from the freeze that generated the question (ship), the rule says the active freeze
+  governs (don't). Every row retrieves both freezes, so every row loses the same 5.
+- **`temporal_change` and `synthesis`** stay the weakest families. They are what decomposition was
+  for, and decomposition was cut.
 
 The rows where a component does **nothing** are as informative as the rows where it helps. The
 prediction going in was that graph traversal moves multi-hop and temporal and leaves the rest flat,
@@ -185,16 +224,53 @@ came in **0.034 below** the baseline it was supposed to beat. Entity-agnostic pa
 every pool — they are 7 of 6,604 here, so it costs nothing in filter strength. A pool meant to
 exclude passages about *other* services should never have excluded passages about *no* service.
 
+### The distilled reranker — and why it is fused, not trusted
+
+The first promoted reranker replaced the retriever's order on its top 50 and landed **0.121 below**
+`hybrid_rrf_ft` on dev (`results/rerank_training.md`): +0.15 on policy, +0.09 on temporal, but
+−0.47 on multi-hop and −0.28 on causal, where the retriever was already right. The student is
+partly query-blind (0.84 score correlation across different queries on the holdout).
+
+The stage now fuses the two orders by weighted RRF —
+`1/(k + retriever_rank) + 0.5/(k + reranker_rank)` — chosen on dev from 3 depths × 4 weights.
+Depth sweep (`results/rerank_sweep.csv`, dev):
+
+| depth | distilled nDCG@10 | rerank p95 | MS MARCO control nDCG@10 | control p95 |
+|---|---|---|---|---|
+| 0 | 0.6043 (identity — PASS) | — | 0.6043 (identity — PASS) | — |
+| 10 | 0.6081 | 46.9 ms | 0.6085 | 40.2 ms |
+| **25** | **0.6217** | **99.1 ms** | 0.6010 | 117.2 ms |
+| 50 | 0.6211 | 204.7 ms | 0.5892 | 270.8 ms |
+
+The knee is depth 25: the same gain as 50 at half the latency. Distilled beats the off-the-shelf
+MS MARCO cross-encoder by +0.032 at depth 50, so collecting judgments bought something — but not
+much, and only with the retriever's vote kept.
+
 ### End-to-end and grounding
+
+Final stack (`plus_graph`), test cohort, abstention threshold 0.35 tuned once on dev
+(`results/abstention.json`):
 
 | Metric | Value |
 |---|---|
-| Answer accuracy (exact set F1 / EM by family) | — |
-| Citation precision / recall | — / — |
-| Unsupported-claim rate | — |
-| Abstention precision / recall — plausible-but-absent | — / — |
-| Abstention precision / recall — nonexistent entity | — / — |
-| False-abstain rate (families 1–7) | — |
+| Answer score, macro over families 1–7 | 0.734 (per family in the ablation table) |
+| Citation precision / recall, macro | 0.612 / 0.647 |
+| Unsupported-claim rate | unjudgeable — extractive answerer, 0 by construction, not reported as a number |
+| Abstention precision (both modes) | 0.667 |
+| Abstention recall — plausible-but-absent | 0.05 |
+| Abstention recall — nonexistent entity | 0.75 |
+| False-abstain rate (families 1–7) | 0.028 |
+| Router accuracy vs true family | 1.000 |
+
+**Abstention did not transfer.** On dev the same threshold gave F1 0.93 with zero false
+abstentions. On test, `plausible_but_absent` recall is 0.05. The evidence score is lexical, and
+questions are deliberately not phrased in the runbooks' wording, so "get more disk space on X"
+scores the same whether X has that runbook or not. On dev the lowest-scoring answerable family sat
+at 0.36 against a 0.35 threshold — the pick was fragile and test found it. Reported as measured.
+
+The evidence score reads only the slots the router parses (service, procedure phrase, signature) and
+ignores dates. Scoring the whole question let template words cover every runbook and cost a 51%
+false-abstain rate on dev.
 
 Abstention numbers are meaningless alone: a system that abstains on everything scores perfectly
 on one column and catastrophically on the other. Both are always reported.
@@ -203,11 +279,16 @@ on one column and catastrophically on the other. Both are always reported.
 
 | | Value |
 |---|---|
-| p95 @ target QPS | — |
-| Index size, fp32 → int8 | — → — |
-| ANN recall loss vs exact | — |
-| Reranker latency knee | — |
-| Self-hosting crossover volume | — queries/day |
+| Search p95, final stack (single query, M4 laptop, MPS) | 148.7 ms (test) |
+| Reranker latency knee | depth 25 — 99 ms rerank p95 on dev |
+| Search p95 without reranker (`hybrid_rrf_ft`) | 26.3 ms (test) |
+| p95 @ target QPS | not measured — cut |
+| Index size, fp32 → int8 | not measured — cut |
+| ANN recall loss vs exact | not measured — cut (exact search over 6,604 passages) |
+| Self-hosting crossover volume | not measured — cut |
+
+The HNSW sweep and compression funnel (`scripts/bench_index.py`) were cut for time. At 6,604
+passages exact search is the right answer anyway; the reranker is 83% of query latency.
 
 ### The X-World bridge
 
@@ -221,6 +302,9 @@ X-World's `search_runbooks` backed by four retrieval conditions, scored on X-Wor
 | Oracle (gold passages injected) | — | — |
 | *format-only control* | — | — |
 | *content-only control* | — | — |
+
+**Not run.** `scripts/bridge_xworld.py` is still a stub. The table is kept because the design —
+four conditions plus two controls — is the right one for whoever runs it.
 
 The oracle row is the ceiling, and it decomposes the agent's remaining error into retrieval
 versus reasoning. The two controls separate a genuine retrieval regression from tool-result
@@ -251,7 +335,11 @@ Development:
 ```bash
 git clone https://github.com/manojkumar69work-bit/xrecall && cd xrecall
 make install && make test
-make corpus && make baseline && make mine && make train-embed && make distill-rerank && make eval
+make corpus && make baseline && make mine && make train-embed
+make judgments          # needs a teacher API key; data/teacher_judgments.jsonl is cached
+make distill-rerank && make rerank-sweep
+make tune-abstention    # dev only; writes results/abstention.json, which make eval requires
+make eval               # the test cohort — once
 ```
 
 ---
@@ -285,9 +373,10 @@ Graded relevance falls out for free: fact coverage is the nDCG gain term.
 ## Chunking and the encoder — measured, not defaulted
 
 Current layout: **6,604 passages** from 11,764 units, structure-aware, 256-token budget, no
-overlap. Marked *provisional* in `results/corpus_hash.json` until the `make chunking` sweep runs and
-freezes a winner — the number is recorded next to the corpus hash so a passage count is never
-mistaken for a property of the corpus itself.
+overlap. Marked *provisional* in `results/corpus_hash.json`, and it stays that way: **the
+`make chunking` sweep was never run.** Every result in this README is on this one layout, which was
+chosen, not measured. Running the sweep now and picking a different winner would invalidate every
+trained row, so it is recorded as a gap rather than run after the test cohort was scored.
 
 Two decisions here were forced by measurement rather than chosen, and both are worth more than the
 numbers they produced:
@@ -344,15 +433,16 @@ the time is a waste of money that looks like progress.
 - **This is a synthetic corpus.** It reproduces the shape of operational documentation — the
   near-duplication, the restatement across stores, the noise of incident channels — not any
   real fleet. No real operational data from any private source appears in it.
-- **What synthetic evaluation does and does not prove** is the reason `results/transfer.csv`
-  exists: the final stack run zero-shot on small public IR benchmarks, plus ~50 hand-written
-  questions with hand-marked gold passages over real, public postmortems. Expect the fine-tuned
-  embeddings to *lose* on the public benchmarks — that is the domain-adaptation trade-off, it is
-  the expected result, and reporting it is worth more than a suspicious win.
-- **The compression funnel is a demonstration of the pattern**, benchmarked at a corpus size
-  where exact flat search would have been fine. The per-stage recall/latency table is real; the
-  claim that it optimises a bottleneck at this scale would not be. The README states where it
-  would start to matter.
+- **No transfer check was run.** The planned zero-shot BEIR run and the hand-written questions
+  over real postmortems were cut for time, so nothing here shows the stack works outside this
+  corpus. The only out-of-domain number is the fine-tune's forgetting check: −0.030 nDCG@10 on
+  SciFact (`results/embed_training.md`).
+- **No serving benchmark was run.** The HNSW sweep and compression funnel were cut; latency
+  numbers are single-query p95 on one laptop.
+- **Decomposition was not built.** `temporal_change` (0.210) and `synthesis` (0.395) are the
+  families it was meant to fix, and they are the weakest in the table.
+- **Abstention is lexical and it shows.** Recall 0.05 on the `plausible_but_absent` mode on test.
+- **One family-6 label convention caps that family's end-to-end score** — see the ablation notes.
 - **The graph layer is not GraphRAG**, and on the dev measurement it is mostly not even
   traversal. It is structured filtering over a dependency graph that already existed, plus a small
   traversal gain at one hop; it helps `near_duplicate`, `policy_constraint` and
