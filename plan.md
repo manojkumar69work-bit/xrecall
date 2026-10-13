@@ -113,7 +113,7 @@ transfer check. **Never cut the ablation table or the fine-tuning.**
     cross-encoder. Per-stage recall + cumulative latency. Honest framing: demo of the pattern,
     exact search would have been fine at this scale.
 - [ ] CUT — `results/cost.csv` — per-1k-queries self-hosted vs hosted API, crossover volume.
-- [ ] CUT — Transfer check (`results/transfer.csv`):
+- [x] Transfer check — BEIR half done 2026-10-13 (`results/transfer.md`); hand-written postmortem questions CUT (`results/transfer.csv`):
   - Final stack zero-shot on 2–3 small BEIR sets (SciFact, NFCorpus, FiQA). Expecting a *loss* —
       report it honestly.
   - ~50 hand-written questions + hand-marked gold over real public postmortems.
