@@ -1,5 +1,11 @@
 # X-Recall — Plan: everything still to do
 
+> **Update 2026-10-13 — lean finish.** Phases A and B are done, Phase C is done except
+> decomposition (cut), and the full ablation was scored once on test (`results/ablation.csv`).
+> Cut for time: decomposition, index/compression sweep, cost/crossover, transfer check, X-World
+> bridge, chunking sweep. README is filled from `results/`. Live status and every problem hit along
+> the way: `JOURNAL.md`. The original plan below is kept as written, with items ticked or marked CUT.
+
 Status as of 2026-08-21: **weeks 1–2 and week 3's mining half are done and committed** — corpus,
 fact table, eight question families, entity-disjoint cohorts, fact-level gold attack, chunker +
 encoder selection, frozen retrieval baselines (`results/baselines.csv`), hard negatives with the
@@ -25,7 +31,7 @@ transfer check. **Never cut the ablation table or the fine-tuning.**
     The 10–30% band holds per family, not corpus-wide: 8.8% mean (5.4–14.1%) on the three families
     that restate facts, exactly 0.0% on the four whose facts are each stated once. The band verdict
     therefore FAILs and is deliberately non-blocking — see the module docstring.
-- [ ] `scripts/train_embed.py` (stub)
+- [x] `scripts/train_embed.py` — done 2026-09-06: batch 16 epoch 3, dev nDCG@10 0.632 (+0.274)
   - Base: `BAAI/bge-small-en-v1.5` (same checkpoint as `dense_base` — the delta measures
     fine-tuning, not a model swap).
   - Loss: MultipleNegativesRankingLoss (InfoNCE), in-batch + mined negatives.
@@ -34,23 +40,23 @@ transfer check. **Never cut the ablation table or the fine-tuning.**
   - Catastrophic-forgetting check: run base + fine-tuned on a public benchmark subset, report both.
   - Deliverable: `results/embed_training.csv` — per-epoch dev nDCG, in-domain delta, OOD delta,
     false-negative rate, batch-size sensitivity.
-- [ ] `make mine && make train-embed`, then a per-family eval run of `dense_ft` to confirm the
+- [x] `make mine && make train-embed`, then a per-family eval run of `dense_ft` to confirm the
       fine-tune row is real.
 
 ## Phase B — Week 4: teacher judgments + distilled reranker + ablation table (strongest cut point)
 
-- [ ] `scripts/collect_judgments.py` (stub)
+- [x] `scripts/collect_judgments.py` — done 2026-09-21; gate FAILED at 0.1055, all from synthesis, which is excluded
   - **First**: teacher-vs-gold agreement check on ~100 queries. If disagreement > ~10%, stop and
     investigate — never distill noise (pitfall 16).
   - ~2–3k training queries × top-20 from the fine-tuned bi-encoder; **listwise** ordering (report
     which you picked). Cache everything.
   - Measure per-query cost on 50 queries before the full run (~$10–20 budget).
   - Writes `data/teacher_judgments.jsonl`.
-- [ ] `scripts/train_reranker.py` (stub)
+- [x] `scripts/train_reranker.py` — done 2026-10-11; fused with the retriever 2026-10-13 (w=0.5, depth 25)
   - Small 4–6 layer MiniLM-class cross-encoder, RankNet-style pairwise loss against the ordering.
   - Rerank top-50 → top-10.
   - **Latency sweep**: rerank depth {0, 10, 25, 50} × nDCG@10 × p95; report the knee.
-- [ ] The **money table**: cumulative ablation per family, retrieval + end-to-end side by side,
+- [x] The **money table** — scored on test 2026-10-13; decomposition row not built: cumulative ablation per family, retrieval + end-to-end side by side,
       on the frozen test cohort (`make eval`):
       BM25 → dense_base → hybrid RRF → +dense_ft → +reranker → +graph → +decomposition.
       Rows where a component does nothing are as valuable as rows where it helps.
@@ -87,39 +93,39 @@ transfer check. **Never cut the ablation table or the fine-tuning.**
     gold outside a ranking that owns half the fusion, and multi-hop landed 0.034 BELOW baseline —
     the component's own family, harmed by the component. Any future restriction (a date filter for
     family 4) has the same failure mode.
-- [ ] `retrieval/answer.py` (stub) — end-to-end answerer with:
+- [x] `retrieval/answer.py` — extractive; wired into eval 2026-10-13, abstention threshold 0.35 from dev — end-to-end answerer with:
   - Passage citations on every answer.
   - Grounding metrics: citation precision/recall vs gold, unsupported-claim rate (strict, via fact
     table — no judge for the structured families).
   - Abstention: threshold tuned on dev once, reported on test (pitfall 13). Family 8 split into
     plausible-but-absent vs nonexistent-entity, reported separately.
   - False-abstain rate on families 1–7, always alongside abstention P/R.
-- [ ] `retrieval/decompose.py` (stub) — decomposition for families 3, 4, 7. Optional: SFT X-World's
+- [ ] CUT — `retrieval/decompose.py` (stub) — decomposition for families 3, 4, 7. Optional: SFT X-World's
       student on collected decompositions. **First thing to cut if behind.**
-- [ ] Update README ablation + end-to-end tables with real numbers.
+- [x] Update README ablation + end-to-end tables with real numbers.
 
 ## Phase D — Week 6: serving, transfer check, X-World bridge, README
 
-- [ ] `scripts/bench_index.py` (stub) — index sweep:
+- [ ] CUT — `scripts/bench_index.py` (stub) — index sweep:
   - Exact (flat) vs HNSW {M=16,32} × {efConstruction=200,400} × {efSearch=32,64,128}.
   - Report recall-vs-exact, p95, build time, memory. **Never omit efConstruction** (pitfall 14).
   - Compression funnel, scaled to this corpus (250 → 100 → 50 → 10): binary → int8 → fp32 →
     cross-encoder. Per-stage recall + cumulative latency. Honest framing: demo of the pattern,
     exact search would have been fine at this scale.
-- [ ] `results/cost.csv` — per-1k-queries self-hosted vs hosted API, crossover volume.
-- [ ] Transfer check (`results/transfer.csv`):
+- [ ] CUT — `results/cost.csv` — per-1k-queries self-hosted vs hosted API, crossover volume.
+- [ ] CUT — Transfer check (`results/transfer.csv`):
   - Final stack zero-shot on 2–3 small BEIR sets (SciFact, NFCorpus, FiQA). Expecting a *loss* —
       report it honestly.
   - ~50 hand-written questions + hand-marked gold over real public postmortems.
   - README paragraph on what synthetic evaluation does and doesn't prove.
-- [ ] `scripts/bridge_xworld.py` (stub) — X-World `search_runbooks` under four conditions:
+- [ ] CUT — `scripts/bridge_xworld.py` (stub) — X-World `search_runbooks` under four conditions:
       none / BM25 / X-Recall stack / oracle, plus **format-only** and **content-only** controls.
       Report all six rows; a regression after swap is tool-format drift until the controls say
       otherwise (pitfall 17).
-- [ ] `make chunking` sweep run + freeze winner; un-provision the corpus layout in
+- [ ] CUT — `make chunking` sweep (never run; layout stays provisional) run + freeze winner; un-provision the corpus layout in
       `results/corpus_hash.json`; hash-assert the corpus generator (pitfall 18).
-- [ ] README: fill every `—` in the results tables from `results/`. Only measured numbers.
-- [ ] Definition-of-done checklist pass over `X-Recall-Project-Spec.md` Part 14.
+- [x] README: fill every `—` in the results tables from `results/`. Only measured numbers.
+- [x] Definition-of-done checklist (see JOURNAL.md) pass over `X-Recall-Project-Spec.md` Part 14.
 
 ## Standing rules (from the spec, non-negotiable)
 
