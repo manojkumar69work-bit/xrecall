@@ -25,7 +25,7 @@ entry whenever something fails, surprises you, or forces a design change.
 | B/C | **Ablation on test, scored once** (`results/ablation.csv`) | **done 2026-10-13** |
 | C | Decomposition (`retrieval/decompose.py`) | CUT (first on cut list) |
 | D | HNSW sweep / compression funnel (`scripts/bench_index.py`) | CUT |
-| D | BEIR transfer check | CUT |
+| D | BEIR transfer check (`results/transfer.md`) | done 2026-10-13 — nothing transfers |
 | D | X-World bridge (`scripts/bridge_xworld.py`) | CUT — still a stub |
 | A | Chunking sweep (`make chunking`) | CUT — never run; layout provisional |
 | D | README tables filled from `results/` | done 2026-10-13 |
@@ -39,7 +39,7 @@ entry whenever something fails, surprises you, or forces a design change.
 | Corpus deterministic, gold from fact table | PASS — `test_corpus_is_deterministic` |
 | Splits entity-disjoint, all 8 families each | PASS — `test_splits_share_no_entities`, `test_all_eight_families_exist_in_every_cohort` |
 | `make ...` reproduces headline | PASS with caveats — needs `make judgments` (API key; file cached) and `make tune-abstention`; README lists the real sequence |
-| `results/` complete | PARTIAL — missing chunking sweep, transfer, index/compression, cost, bridge (all cut) |
+| `results/` complete | PARTIAL — transfer done; missing chunking sweep, index/compression, cost, bridge (all cut) |
 | Retrieval + end-to-end side by side | PASS — `results/ablation.csv`, README |
 | One fact-level relevance function | PASS — `Corpus.relevant_passages` |
 | No-truncation test | PASS — `test_no_chunk_exceeds_model_max_seq_length` |
@@ -114,10 +114,31 @@ Sources: macro rows of `results/ablation.csv` (test); MS MARCO gap from `results
 5. **Chunking was never swept.** All results sit on the provisional 256-token structure-aware
    layout. See log 2026-10-13 (d).
 6. **`xrecall-bench` is not on PyPI.** Installs from git; publishing is a separate decision.
+7. **Nothing transfers out of domain.** Final stack below the off-the-shelf encoder on all three
+   BEIR sets; distilled reranker below MS MARCO on all three. See log 2026-10-13 (e).
 
 ---
 
 ## Challenge log
+
+### 2026-10-13 (e) — Transfer check: the stack does not survive outside its corpus
+
+- New `scripts/transfer.py` + `make transfer`: the ladder zero-shot on SciFact, NFCorpus and FiQA
+  (BEIR test qrels), reusing the in-domain components, depths, RRF k and fusion weight. Fetched
+  NFCorpus (3,633 passages) and FiQA (57,638) with `scripts/fetch_ood.py`. ~35 min on the laptop,
+  most of it encoding FiQA twice.
+- **Sanity check passed:** `dense_ft − dense_base` on SciFact came out −0.0299, identical to the
+  Part 5 forgetting check, so the new script measures the same thing.
+- **Results (nDCG@10):** best row is off-the-shelf on every set (`dense_base` 0.713 SciFact /
+  0.404 FiQA, `hybrid_rrf` 0.348 NFCorpus). Fine-tune costs −0.010 to −0.051. Final stack
+  (`plus_rerank`) 0.611 / 0.328 / 0.292.
+- **The distilled reranker is the worst transfer**: −0.082 / −0.020 / −0.046 against MS MARCO,
+  which it beat by +0.032 in domain. Smoke run on 30 SciFact queries showed it first (0.579 vs
+  0.769).
+- **Problem: truncation.** In domain the index refuses any passage over 512 tokens; public
+  passages run long (8.8% SciFact, 9.1% NFCorpus, 4.2% FiQA; 8–12% of rerank pairs). Decision:
+  truncate and report the share, rather than re-chunk and lose comparability with published BEIR.
+- Not built: the ~50 hand-written questions over real public postmortems.
 
 ### 2026-10-13 (d) — Filling the README exposed two more gaps
 
