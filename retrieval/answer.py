@@ -275,11 +275,19 @@ def _slots(question: str) -> str:
     them let any passage about the right service cover most of a question asking for a procedure
     that service does not have. The first dev tune over whole questions bought F1 0.32 with a 51%
     false-abstain rate. Read from the question text alone, like `route` — never the family.
+
+    What this cannot separate, by construction: questions are deliberately NOT phrased in the
+    runbooks' wording, so "get more disk space on X" covers the same few tokens whether X has that
+    runbook (family 1) or not (family 8, plausible_but_absent). That gap is reported, not tuned.
     """
     for pattern, _ in ROUTES:
         match = pattern.search(question)
         if match:
-            return " ".join(v for v in match.groupdict().values() if v)
+            # Date slots are left out. They are constraints the extractor applies, and an empty
+            # extraction already abstains on its own; as evidence they are worse than nothing — a
+            # synthesis range bound appears in no passage at all, and with dates in every temporal
+            # and synthesis question scored ~0.13 on dev and abstained.
+            return " ".join(v for v in match.groupdict().values() if v and not _pretty_to_iso(v))
     return question
 
 
