@@ -87,7 +87,7 @@ Abstention on test (final stack, threshold 0.35): precision 0.667, recall 0.312,
    every row). See log 2026-10-13 (d).
 5. **Chunking was never swept.** All results sit on the provisional 256-token structure-aware
    layout. See log 2026-10-13 (d).
-6. **Nothing from 2026-10-13 is committed yet.**
+6. **`xrecall-bench` clean install not verified** (Part 14).
 
 ---
 
@@ -108,6 +108,7 @@ Abstention on test (final stack, threshold 0.35): precision 0.667, recall 0.312,
   recorded as a gap in the README instead.
 - README: every table filled from `results/`; status banner, reproduce steps and limitations
   rewritten to say what was cut.
+- Pushed to `origin/master` as 14 commits (`8e3138e`..`81a10e4`).
 
 ### 2026-10-13 (c) — Abstention threshold was useless, then overfit
 
