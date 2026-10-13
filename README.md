@@ -316,15 +316,17 @@ when retrieval got strictly better.
 ## Install
 
 ```bash
-pip install xrecall-bench     # the benchmark only, dependency-light, no torch required
+# the benchmark only, dependency-light, no torch required (not on PyPI yet)
+pip install "git+https://github.com/manojkumar69work-bit/xrecall"
 ```
 
 Score any retriever exposing `search(query, k)`:
 
 ```python
-from xrecall_bench.corpus import Corpus
+from xrecall_bench.corpus import Corpus, generate
 from xrecall_bench import questions, leaderboard
 
+generate(1, "data/corpus")          # seeded, ~1s; corpus hash ce41d25bfb53
 corpus = Corpus("data/corpus")
 qs = questions.split_by_entity_cohort(questions.generate(corpus, seed=1), seed=1)["test"]
 print(leaderboard.to_markdown(leaderboard.score(my_retriever, corpus, qs, k=20)))

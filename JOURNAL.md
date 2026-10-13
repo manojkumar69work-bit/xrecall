@@ -49,7 +49,7 @@ entry whenever something fails, surprises you, or forces a design change.
 | Abstention P/R with false-abstain | PASS |
 | OOD forgetting delta | PASS — −0.030 on SciFact |
 | Teacher-vs-gold agreement | PASS — 0.1055, failing, reported |
-| `xrecall-bench` installs clean | NOT VERIFIED |
+| `xrecall-bench` installs clean | PASS — fresh clone, no torch, same corpus hash `ce41d25bfb53`, scores 181 test questions (2026-10-13). Not on PyPI; README installs from git |
 | README opens with results, closes with limitations | PASS — limitations now list every cut |
 | No API keys in history, no real data | PASS — history scanned 2026-10-13, `.env` gitignored |
 
@@ -87,7 +87,7 @@ Abstention on test (final stack, threshold 0.35): precision 0.667, recall 0.312,
    every row). See log 2026-10-13 (d).
 5. **Chunking was never swept.** All results sit on the provisional 256-token structure-aware
    layout. See log 2026-10-13 (d).
-6. **`xrecall-bench` clean install not verified** (Part 14).
+6. **`xrecall-bench` is not on PyPI.** Installs from git; publishing is a separate decision.
 
 ---
 
@@ -109,6 +109,9 @@ Abstention on test (final stack, threshold 0.35): precision 0.667, recall 0.312,
 - README: every table filled from `results/`; status banner, reproduce steps and limitations
   rewritten to say what was cut.
 - Pushed to `origin/master` as 14 commits (`8e3138e`..`81a10e4`).
+- Clean-install check: the README said `pip install xrecall-bench`, which 404s — the package was
+  never published. Install line now points at the git repo, and the example generates the corpus
+  first (`Corpus("data/corpus")` alone fails on a fresh checkout).
 
 ### 2026-10-13 (c) — Abstention threshold was useless, then overfit
 
