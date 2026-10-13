@@ -43,6 +43,20 @@ NO_RERANK = 0
 # The sweep above is how this number gets defended; this is the one the ablation ladder freezes.
 RERANK_DEPTH = 50
 
+# The reranker's order is FUSED with the retriever's, not substituted for it. The first distilled
+# run replaced the head outright and landed 0.121 macro nDCG@10 below `hybrid_rrf_ft` on dev
+# (results/rerank_training.md): it wins policy/temporal/procedure and collapses multi-hop and
+# causal, where the retriever's order was already right and a query-blind-ish student (0.84)
+# scrambles it. Weighted RRF over the two head rankings keeps the retriever's vote:
+#
+#     score(p) = 1 / (k + retriever_rank) + w / (k + reranker_rank)
+#
+# Ranks, never logits, for the reason `index.rrf` gives. w = 0.5 is the dev pick from a 3 depths x
+# 4 weights probe (0.25 / 0.5 / 1 / 2): 0.6211 at depth 50 against 0.6043 for the retriever alone,
+# and every weight >= 1 gave back most of the gain on multi-hop. Picked on dev ONCE and frozen;
+# None restores the pure reorder the first run measured.
+RERANK_FUSION_WEIGHT: float | None = 0.5
+
 # The cross-encoder reads query and passage as ONE sequence, so its limit is on the pair. MiniLM's
 # position table is 512. The Part 2 chunking froze passages at 256 bge tokens, which leaves room for
 # any question in the set — and `check_lengths` is what makes that a fact rather than a hope.
@@ -53,6 +67,22 @@ MAX_LENGTH = 512
 # Pairs per forward pass at inference. Throughput only; scoring is per pair, so batching cannot
 # change a score.
 SCORE_BATCH = 64
+
+
+def fuse_with_retriever(head: list[str], reranked: list[tuple[str, float]], *, weight: float,
+                        k: int) -> list[tuple[str, float]]:
+    """Weighted RRF of the retriever's head order and the reranker's order of the same passages.
+
+    `head` is the retriever's order, best first; `reranked` is what `CrossEncoderReranker.rerank`
+    returned for it. Ties go to the better retriever rank, so weight 0 reproduces `head` exactly.
+    """
+    if sorted(head) != sorted(pid for pid, _ in reranked):
+        raise ValueError("the reranker must return exactly the passages it was handed")
+    by_reranker = {pid: rank for rank, (pid, _) in enumerate(reranked, start=1)}
+    by_retriever = {pid: rank for rank, pid in enumerate(head, start=1)}
+    fused = {pid: 1.0 / (k + by_retriever[pid]) + weight / (k + by_reranker[pid]) for pid in head}
+    order = sorted(head, key=lambda pid: (-fused[pid], by_retriever[pid]))
+    return [(pid, fused[pid]) for pid in order]
 
 
 def pick_device(requested: str | None = None) -> str:

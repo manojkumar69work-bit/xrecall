@@ -155,6 +155,9 @@ class IndexConfig:
     # checkpoint named but runs nothing, which is the sweep's identity row.
     rerank_model: str | None = None
     rerank_depth: int = rerank.RERANK_DEPTH
+    # Weight of the reranker's vote against the retriever's in the head (`rerank.fuse_with_
+    # retriever`); None replaces the head with the reranker's order, which is the first run.
+    rerank_fusion_weight: float | None = rerank.RERANK_FUSION_WEIGHT
     # Where dense vectors are cached. Keyed by checkpoint + corpus hash + chunking hash, so a
     # corpus regeneration or a chunk-size change can never be scored against stale vectors.
     cache_dir: str = "indexes"
@@ -392,6 +395,10 @@ class Index:
             depth = self.config.rerank_depth
             head = self._reranker.rerank(
                 query, [(pid, self.corpus.passages[pid].text) for pid, _ in fused[:depth]], depth)
+            if head and self.config.rerank_fusion_weight is not None:
+                head = rerank.fuse_with_retriever(
+                    [pid for pid, _ in fused[:depth]], head,
+                    weight=self.config.rerank_fusion_weight, k=self.config.rrf_k)
             fused = head + fused[depth:]
         self._search_seconds.append(time.perf_counter() - started)
         return fused[:k]
@@ -455,6 +462,8 @@ class Index:
             # the identity row FOR.
             "rerank_model": self.config.rerank_model,
             "rerank_depth": self.config.rerank_depth if self.config.rerank_model else None,
+            "rerank_fusion_weight": (self.config.rerank_fusion_weight
+                                     if self.config.rerank_model else None),
             **(self._reranker.describe() if self._reranker else {}),
             # Per-query wall time of the whole search, and of the rerank stage inside it. p95, not
             # the mean: the spec's sweep is a tail-latency table.
