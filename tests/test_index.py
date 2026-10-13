@@ -31,7 +31,12 @@ from retrieval.index import (
     tokenize,
     weighted_sum_fusion,
 )
-from retrieval.rerank import BASE_CROSS_ENCODER, MSMARCO_CROSS_ENCODER, RERANK_DEPTH
+from retrieval.rerank import (
+    BASE_CROSS_ENCODER,
+    MSMARCO_CROSS_ENCODER,
+    RERANK_DEPTH,
+    fuse_with_retriever,
+)
 from xrecall_bench import graph
 
 pytest.importorskip("rank_bm25", reason="BM25 needs the retrieval extra")
@@ -220,6 +225,7 @@ def test_the_rerank_stage_reorders_its_head_and_leaves_the_tail_alone(corpus):
     query = "checkout-api rollback procedure"
     plain = index.search(query, 30)
     index.config.rerank_model, index.config.rerank_depth = "fake", 10
+    index.config.rerank_fusion_weight = None   # the pure reorder
     index._reranker = _FakeReranker()
     reranked = index.search(query, 30)
     assert reranked[:10] == list(reversed(plain[:10]))
@@ -236,8 +242,44 @@ def test_a_rerank_deeper_than_k_can_surface_a_passage_from_below_k(corpus):
     query = "checkout-api rollback procedure"
     plain = index.search(query, 50)
     index.config.rerank_model, index.config.rerank_depth = "fake", 50
+    index.config.rerank_fusion_weight = None   # the pure reorder
     index._reranker = _FakeReranker()
     assert index.search(query, 20)[0] == plain[49]
+
+
+def test_fusion_at_weight_zero_is_the_retrievers_order():
+    head = ["a", "b", "c", "d"]
+    reranked = [("d", 4.0), ("c", 3.0), ("b", 2.0), ("a", 1.0)]
+    assert [p for p, _ in fuse_with_retriever(head, reranked, weight=0.0, k=60)] == head
+
+
+def test_fusion_keeps_the_retrievers_vote_where_the_reranker_alone_would_not():
+    """A full reversal by the reranker at w=0.5 cannot pull the retriever's last passage to the
+    top; at a heavy weight the reranker's order wins."""
+    head = ["a", "b", "c", "d"]
+    reranked = [("d", 4.0), ("c", 3.0), ("b", 2.0), ("a", 1.0)]
+    assert fuse_with_retriever(head, reranked, weight=0.5, k=60)[0][0] == "a"
+    assert [p for p, _ in fuse_with_retriever(head, reranked, weight=100.0, k=60)] == list("dcba")
+
+
+def test_fusion_refuses_a_reranker_that_changed_the_set():
+    with pytest.raises(ValueError, match="exactly the passages"):
+        fuse_with_retriever(["a", "b"], [("a", 1.0), ("z", 0.0)], weight=0.5, k=60)
+
+
+def test_the_rerank_stage_fuses_by_default(corpus):
+    config = IndexConfig(chunking=corpus.chunking, embed_model=None, use_dense=False)
+    index = Index(corpus, config)
+    query = "checkout-api rollback procedure"
+    plain = index.search(query, 30)
+    index.config.rerank_model, index.config.rerank_depth = "fake", 10
+    index._reranker = _FakeReranker()
+    fused = index.search(query, 30)
+    reversed_head = [(pid, float(i)) for i, pid in enumerate(reversed(plain[:10]))]
+    expected = fuse_with_retriever(plain[:10], reversed_head, weight=0.5, k=index.config.rrf_k)
+    assert fused[:10] == [pid for pid, _ in expected]
+    assert fused[10:] == plain[10:]
+    assert index.describe()["rerank_fusion_weight"] == 0.5
 
 
 def test_p95_is_nearest_rank_and_none_when_nothing_ran():
