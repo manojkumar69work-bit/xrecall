@@ -229,3 +229,19 @@ def test_both_styles_carry_the_same_passages_in_the_same_order(corpus):
 def test_an_unknown_style_is_refused_rather_than_defaulted(corpus):
     with pytest.raises(ValueError, match="unknown style"):
         A.serialize_results([], style="v2", corpus=corpus)
+
+
+def test_evidence_reads_the_parsed_slots_not_the_template_words():
+    q = "What number does the runbook for how to get more disk space on notify-api page at?"
+    assert A._slots(q) == "how to get more disk space notify-api"
+
+
+def test_date_slots_are_not_evidence():
+    q = ("List every action item raised by notify-api incidents between 12 May 2025 and "
+         "10 August 2025, and say which of them are still open.")
+    assert A._slots(q) == "notify-api"
+
+
+def test_an_unrouted_question_is_its_own_slot():
+    q = "Which team owns notify-relay, and what tier is it?"
+    assert A._slots(q) == q
